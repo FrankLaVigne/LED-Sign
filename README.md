@@ -1,4 +1,4 @@
-# LED-SIGN
+# LED-Sign
 
 Control a Bluetooth full-colour LED window sign from your own code. The sign is a 32" × 6" P5 RGB panel that normally runs from the CoolLED1248 phone app. The plan is to push live content to it on a schedule: weather, stock quotes, images and graphics.
 
