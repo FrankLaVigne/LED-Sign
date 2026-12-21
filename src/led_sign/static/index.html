@@ -206,7 +206,9 @@
     <div class="hint">A town or a postal code. Add a state or country after a comma to pick between places with the same name. For several places, separate them with semicolons or put one on each line; the sign shows them in turn. Weather comes from Open-Meteo.</div>
     <label for="weatherSeconds">Seconds per page, when there is more than one</label>
     <input type="text" id="weatherSeconds" inputmode="numeric" value="15" style="max-width:120px">
-    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:14px"><input type="checkbox" id="withClock" style="width:17px;height:17px;accent-color:var(--accent)"> Take turns with the time and date</label>
+    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:14px"><input type="checkbox" id="withForecast" style="width:17px;height:17px;accent-color:var(--accent)"> Add the next 24 hours</label>
+    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withOutlook" style="width:17px;height:17px;accent-color:var(--accent)"> Add a 3-day outlook</label>
+    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withClock" style="width:17px;height:17px;accent-color:var(--accent)"> Take turns with the time and date</label>
     <div class="label">Temperature</div>
     <div class="seg" id="unit">
       <button data-unit="F" aria-pressed="true">°F</button>
@@ -225,7 +227,9 @@
       <select id="loopAdd" style="width:auto;flex:1;min-width:160px">
         <option value="message">Message</option>
         <option value="clock">Time and date</option>
-        <option value="weather">Weather</option>
+        <option value="weather">Weather now</option>
+        <option value="weather:next24">Weather: next 24 hours</option>
+        <option value="weather:outlook">Weather: 3-day outlook</option>
         <option value="countdown">Countdown</option>
         <option value="stocks">Stock ticker</option>
         <option value="worldclock">World clock</option>
@@ -448,22 +452,23 @@ COLORS.forEach((color) => {
 });
 $("customColor").oninput = (e) => selectColor(e.target.value);
 
-function insertEmoji(emoji) {
-  const t = $("text");
+function insertEmoji(emoji, target) {
+  const t = target && target.isConnected ? target : $("text");
   const at = t.selectionStart ?? t.value.length;
   t.value = t.value.slice(0, at) + emoji + t.value.slice(t.selectionEnd ?? at);
   t.focus(); t.selectionStart = t.selectionEnd = at + emoji.length;
+  t.dispatchEvent(new Event("input"));  // lets a loop page save its new text
   schedulePreview();
 }
 EMOJIS.forEach((emoji) => {
   const b = document.createElement("button");
   b.className = "chip emoji"; b.textContent = emoji; b.setAttribute("aria-label", "Add " + emoji);
-  b.onclick = () => insertEmoji(emoji);
+  b.onclick = () => insertEmoji(emoji, $("text"));
   $("emojis").appendChild(b);
 });
 
 // ---- full emoji picker ----------------------------------------------------
-const picker = { data: null, group: "", recent: [] };
+const picker = { data: null, group: "", recent: [], target: null };
 try { picker.recent = JSON.parse(localStorage.getItem("emojiRecent") || "[]").filter((e) => Array.isArray(e) && e.length === 2).slice(0, 32); } catch { picker.recent = []; }
 const RECENT = "Recently used";
 const MAX_SHOWN = 400;
@@ -514,8 +519,23 @@ function drawPicker() {
     : words.length ? `${found.length} found.` : "";
 }
 
+function closePicker() {
+  $("picker").hidden = true; moreEmoji.setAttribute("aria-expanded", "false");
+}
+// Show the picker under `anchor`, adding emoji to the text field `target`.
+function showPicker(target, anchor) {
+  picker.target = target;
+  anchor.after($("picker"));
+  moreEmoji.setAttribute("aria-expanded", String(target === $("text")));
+  return openPicker();
+}
+function togglePicker(target, anchor) {
+  if (!$("picker").hidden && picker.target === target) closePicker();
+  else showPicker(target, anchor);
+}
+
 async function openPicker() {
-  $("picker").hidden = false; moreEmoji.setAttribute("aria-expanded", "true");
+  $("picker").hidden = false;
   if (!picker.data) {
     $("emojiNote").textContent = "Loading…";
     try {
@@ -535,10 +555,7 @@ async function openPicker() {
   }
   drawPicker();
 }
-moreEmoji.onclick = () => {
-  if ($("picker").hidden) openPicker();
-  else { $("picker").hidden = true; moreEmoji.setAttribute("aria-expanded", "false"); }
-};
+moreEmoji.onclick = () => togglePicker($("text"), $("emojis"));
 $("emojiSearch").oninput = drawPicker;
 $("emojiTone").onchange = drawPicker;
 $("emojiGrid").onclick = (event) => {
@@ -547,9 +564,9 @@ $("emojiGrid").onclick = (event) => {
   const entry = [b.textContent, b.dataset.name];
   picker.recent = [entry, ...picker.recent.filter((e) => e[0] !== entry[0])].slice(0, 32);
   try { localStorage.setItem("emojiRecent", JSON.stringify(picker.recent)); } catch { /* ignore */ }
-  insertEmoji(entry[0]);
+  insertEmoji(entry[0], picker.target);
 };
-if (location.hash === "#emoji") openPicker();
+if (location.hash === "#emoji") showPicker($("text"), $("emojis"));
 
 function bindSegment(id, key, attr) {
   $(id).querySelectorAll("button").forEach((b) => {
@@ -600,7 +617,7 @@ const STARTERS = {
   clock: () => post("/api/clock", {}),
   worldclock: () => post("/api/worldclock", { places: $("cities").value }),
   stocks: () => post("/api/stocks", { symbols: $("symbols").value, refresh_minutes: Number($("stockRefresh").value) }),
-  weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked, seconds: $("weatherSeconds").value }),
+  weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked, forecast: $("withForecast").checked, outlook: $("withOutlook").checked, seconds: $("weatherSeconds").value }),
   loop: () => post("/api/loop", { items: loopItems, seconds: $("loopSeconds").value }),
   countdown: () => post("/api/countdown", { date: $("countDate").value, label: $("countLabel").value }),
 };
@@ -614,6 +631,7 @@ document.querySelectorAll("[data-start]").forEach((button) => {
     try {
       localStorage.setItem("symbols", $("symbols").value); localStorage.setItem("location", $("location").value);
       localStorage.setItem("cities", $("cities").value); localStorage.setItem("withClock", $("withClock").checked ? "1" : "");
+      localStorage.setItem("withForecast", $("withForecast").checked ? "1" : ""); localStorage.setItem("withOutlook", $("withOutlook").checked ? "1" : "");
       localStorage.setItem("countDate", $("countDate").value); localStorage.setItem("countLabel", $("countLabel").value);
     } catch { /* ignore */ }
   }, "On the sign.");
@@ -630,6 +648,9 @@ const LOOP_FIELDS = {
   worldclock: [["places", "Cities", "UTC; London; Tokyo"]],
 };
 const LOOP_NAMES = { message: "Message", clock: "Time and date", weather: "Weather", countdown: "Countdown", stocks: "Stock ticker", worldclock: "World clock" };
+const LOOP_EMOJI_FIELD = { message: "text", countdown: "label" };
+const WEATHER_VIEW_NAMES = { next24: "Next 24 hours", outlook: "3-day outlook" };
+const loopName = (item) => (item.type === "weather" && WEATHER_VIEW_NAMES[item.view]) || LOOP_NAMES[item.type];
 let loopItems = [];
 try { loopItems = JSON.parse(localStorage.getItem("loopItems") || "[]").filter((item) => LOOP_FIELDS[item.type]); } catch { loopItems = []; }
 if (!loopItems.length) loopItems = [{ type: "clock" }, { type: "weather", place: "", unit: "F" }];
@@ -638,13 +659,14 @@ function saveLoop() { try { localStorage.setItem("loopItems", JSON.stringify(loo
 
 function drawLoop() {
   const box = $("loopItems");
+  if (box.contains($("picker"))) { closePicker(); $("emojis").after($("picker")); }  // keep it out of the redraw
   box.replaceChildren();
   loopItems.forEach((item, index) => {
     const row = document.createElement("div");
     row.className = "row";
     row.style.cssText = "border:1px solid var(--line);border-radius:9px;padding:8px 10px;margin-top:8px;background:var(--bg)";
     const name = document.createElement("strong");
-    name.textContent = `${index + 1}. ${LOOP_NAMES[item.type]}`;
+    name.textContent = `${index + 1}. ${loopName(item)}`;
     name.style.cssText = "min-width:118px;font-size:14px";
     row.appendChild(name);
     const field = (key, label, placeholder, width) => {
@@ -654,8 +676,17 @@ function drawLoop() {
       input.style.cssText = `flex:${width ? "0 0 " + width : "1 1 120px"};min-width:${width || "110px"};padding:7px 9px`;
       input.oninput = () => { item[key] = input.value; saveLoop(); };
       row.appendChild(input);
+      return input;
     };
-    LOOP_FIELDS[item.type].forEach(([key, label, placeholder]) => field(key, label, placeholder, key === "unit" ? "64px" : key === "color" ? "92px" : ""));
+    LOOP_FIELDS[item.type].forEach(([key, label, placeholder]) => {
+      const input = field(key, label, placeholder, key === "unit" ? "64px" : key === "color" ? "92px" : "");
+      if (key !== LOOP_EMOJI_FIELD[item.type]) return;
+      const b = document.createElement("button");
+      b.className = "ghost"; b.textContent = "😀"; b.style.padding = "5px 9px";
+      b.title = "Add emoji"; b.setAttribute("aria-label", `Add emoji to page ${index + 1}`);
+      b.onclick = () => togglePicker(input, row);
+      row.appendChild(b);
+    });
     field("seconds", "Seconds on the sign", "sec", "58px");
     const move = (label, by, off) => {
       const b = document.createElement("button");
@@ -680,9 +711,9 @@ function drawLoop() {
   }
 }
 $("loopAddBtn").onclick = () => {
-  const type = $("loopAdd").value;
+  const [type, view] = $("loopAdd").value.split(":");
   const item = { type };
-  if (type === "weather") item.unit = "F";
+  if (type === "weather") { item.unit = "F"; if (view) item.view = view; }
   loopItems.push(item); saveLoop(); drawLoop();
 };
 drawLoop();
@@ -703,6 +734,8 @@ try {
   $("countDate").value = localStorage.getItem("countDate") || "";
   $("cities").value = localStorage.getItem("cities") || "UTC; DC; London; Frankfurt am Main; San Francisco; Tokyo; Tel Aviv";
   $("withClock").checked = Boolean(localStorage.getItem("withClock"));
+  $("withForecast").checked = Boolean(localStorage.getItem("withForecast"));
+  $("withOutlook").checked = Boolean(localStorage.getItem("withOutlook"));
   $("countLabel").value = localStorage.getItem("countLabel") || "";
 } catch { /* ignore */ }
 drawRecent();

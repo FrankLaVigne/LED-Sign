@@ -304,6 +304,31 @@ def _icon_image(icon: str, height: int) -> Image.Image | None:
     )
 
 
+# "{col}" splits a still picture into equal columns, each laid out by itself.
+COLUMN = "{col}"
+MAX_COLUMNS = 4
+
+
+def _render_columns(
+    parts: list[str], width: int, height: int, color: str, background: str, font_path
+) -> Rendered:
+    """Draw each part in its own column. Raises TextDoesNotFit if one is too long."""
+    each = width // len(parts)
+    image = Image.new("RGB", (width, height), ImageColor.getrgb(background)[:3])
+    left = (width - each * len(parts)) // 2
+    sizes: list[int] = []
+    lines: list[str] = []
+    for index, part in enumerate(parts):
+        column = render_text(
+            part, each, height, color=color, background=background,
+            font_path=font_path, layout="static",
+        )
+        image.paste(column.image, (left + index * each, 0))
+        sizes.append(column.font_size)
+        lines.extend(column.lines)
+    return Rendered(image, False, min(sizes), tuple(lines))
+
+
 # "{red}" or "{#ff8800}" switches the text colour; "{}" switches it back.
 _MARKER = re.compile(r"\{([^{}\s]*)\}")
 
@@ -537,13 +562,24 @@ def render_text(
     :class:`TextDoesNotFit` instead. ``scroll`` always scrolls.
 
     ``{red}`` or ``{#ff8800}`` in the text changes the colour of what follows,
-    and ``{}`` changes it back.
+    and ``{}`` changes it back. ``{col}`` starts a new column when the text is
+    shown still.
 
     Line breaks in the text are kept when the text is shown still. Scrolling
     text is always a single line.
     """
     if layout not in LAYOUTS:
         raise ValueError(f"layout must be one of {LAYOUTS}")
+    if COLUMN in text:
+        parts = [part for part in text.split(COLUMN) if part.strip()]
+        if 1 < len(parts) <= MAX_COLUMNS and layout != "scroll":
+            try:
+                return _render_columns(parts, width, height, color, background, font_path)
+            except TextDoesNotFit:
+                if layout == "static":
+                    raise
+        # One column, too many, no room, or scrolling: run them together.
+        text = "   ".join(" ".join(part.split()) for part in parts)
     icon, text = split_icon(text.lstrip())
     given = [" ".join(line.split()) for line in text.splitlines()]
     given = [line for line in given if line]

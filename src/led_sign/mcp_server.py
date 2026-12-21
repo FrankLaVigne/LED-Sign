@@ -118,8 +118,13 @@ async def show_weather(
     unit: str = "F",
     with_clock: bool = False,
     refresh_minutes: float = 15,
+    forecast: bool = False,
+    outlook: bool = False,
 ) -> str:
     """Show the current weather with an icon and today's high and low.
+
+    forecast adds a page for the next 24 hours and outlook a page for the
+    next three days, after each place's current weather.
 
     locations are towns or postal codes, such as ["Baltimore, Maryland",
     "90210"]. Several places are shown in turn. unit is "F" or "C".
@@ -129,6 +134,8 @@ async def show_weather(
         "locations": locations,
         "unit": unit,
         "with_clock": with_clock,
+        "forecast": forecast,
+        "outlook": outlook,
         "refresh_minutes": refresh_minutes,
         **_style("white", "black"),
     }
@@ -166,7 +173,8 @@ async def show_loop(items: list[dict], seconds: float = 15) -> str:
     Each item is an object with a "type" and that type's fields:
     {"type": "message", "text": "...", "color": "white"},
     {"type": "clock"},
-    {"type": "weather", "place": "Baltimore", "unit": "F"},
+    {"type": "weather", "place": "Baltimore", "unit": "F", "view": "now"}
+      (view is "now", "next24" for the next 24 hours, or "outlook" for 3 days),
     {"type": "countdown", "date": "YYYY-MM-DD", "label": "..."},
     {"type": "stocks", "symbols": "AAPL, MSFT"},
     {"type": "worldclock", "places": "UTC; London"}.

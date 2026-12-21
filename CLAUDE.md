@@ -44,6 +44,7 @@ Text markup, handled in `render.py` and usable from every front end:
 - `{red}` or `{#ff8800}` changes the colour of what follows; `{}` changes it back.
 - `{icon:☀️}` at the very start draws that emoji large at the left edge.
 - `\n` (or a real newline) starts a second line.
+- `{col}` starts a new column when the picture is still; the 3-day outlook uses it. Columns that do not fit are run together and scrolled.
 
 To add a kind of live content: write the fetcher and text builder in `sources.py`, add a `start_*` method to `SignController` that calls `_run_mode`, then expose it in `web.py`, `static/index.html`, `mcp_server.py` and `cli.py`.
 

@@ -60,3 +60,48 @@ def test_world_clock_text():
     assert sources.world_clock_text(places, now) == (
         "{#55aaff}UTC{} 12:05 AM    {#55aaff}Tokyo{} 9:05 AM"
     )
+
+
+def _forecast(code=3, chance=4):
+    from datetime import date
+
+    days = tuple(
+        sources.DayOutlook(date(2026, 12, 21 + i), 52.4 - i, 33.7, c) for i, c in enumerate((3, 61, 0))
+    )
+    return sources.Forecast("Baltimore", "F", 52.4, 33.7, code, chance, days)
+
+
+def test_next_day_text_names_rain_snow_or_the_sky():
+    assert sources.next_day_text(_forecast()) == (
+        "{icon:\u2601\ufe0f}Baltimore 24h\n{#ff8800}H52\u00b0{} {#55aaff}L34\u00b0{} Cloudy"
+    )
+    assert sources.next_day_text(_forecast(63, 80)).endswith("Rain 80%")
+    assert sources.next_day_text(_forecast(73, 60)).endswith("Snow 60%")
+    assert sources.next_day_text(_forecast(95, 60)).endswith("Storm 60%")
+    assert sources.next_day_text(_forecast(63, None)).endswith("Rain")
+
+
+def test_the_roughest_weather_is_picked():
+    assert max([0, 3, 61, 2], key=sources._roughness) == 61
+    assert max([82, 71, 3], key=sources._roughness) == 71
+    assert max([75, 95, 65], key=sources._roughness) == 95
+
+
+def test_outlook_is_three_columns_that_fit():
+    text = sources.outlook_text(_forecast())
+    assert text.count("{col}") == 2
+    assert text.startswith("Mon \u2601\ufe0f\n{#ff8800}52\u00b0{} {#55aaff}34\u00b0{}{col}Tue")
+    rendered = render.render_text(text, 144, 24)
+    assert not rendered.scroll and rendered.image.size == (144, 24)
+    assert rendered.lines[0].startswith("Mon") and len(rendered.lines) == 6
+    # Each third of the sign has something lit in it.
+    for third in range(3):
+        assert rendered.image.crop((third * 48, 0, third * 48 + 48, 24)).getbbox()
+    assert render.render_text(text, 144, 24, layout="scroll").scroll
+
+
+def test_columns_that_do_not_fit_scroll_instead():
+    long = "{col}".join(["a very long column of words indeed"] * 3)
+    assert render.render_text(long, 144, 24).scroll
+    with pytest.raises(render.TextDoesNotFit):
+        render.render_text(long, 144, 24, layout="static")

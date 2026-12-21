@@ -23,7 +23,7 @@ Then open <http://127.0.0.1:8000>. The page has a live preview of the sign and o
 | Message | Text and emoji, in any colour. "More emoji…" opens a searchable picker with every emoji your computer can draw, including flags and skin tones. Text that fits stays still on one or two lines; longer text scrolls left. |
 | Clock | The time and date, or a world clock that scrolls the time in the cities you list. |
 | Stocks | A scrolling ticker: price and the day's change in green or red. |
-| Weather | An icon, the temperature, and today's high and low, for one or more towns or postal codes. It can take turns with the clock. |
+| Weather | An icon, the temperature, and today's high and low, for one or more towns or postal codes. Optional extra pages show the next 24 hours and a 3-day outlook, and it can take turns with the clock. |
 | Countdown | The number of days left until a date. |
 | Loop | Your own list of pages (messages, clock, weather, countdown, stocks, world clock) that take turns, each for the number of seconds you choose. |
 
@@ -46,6 +46,7 @@ uv run sign --clock                        # time and date
 uv run sign --world-clock "UTC; DC; Tokyo" # times around the world
 uv run sign --stocks "AAPL, MSFT"          # stock ticker
 uv run sign --weather "Baltimore; 90210" --with-clock
+uv run sign --weather Baltimore --forecast --outlook   # add next 24 hours and 3 days
 uv run sign --countdown 2027-01-01 --label "New Year"
 uv run sign --preview out.png "Hi"         # draw to a file instead of the sign
 uv run sign --scan                         # list the signs in range
@@ -91,7 +92,6 @@ Bluetooth LE bridge (Pi / ESP32 / USB adapter near the sign)
 - **Scheduling:** the web app keeps live content fresh and, when a mode has several pages, sends the next one every 15 seconds.
 
 ## Still to come
-- A 3-day weather outlook
 - Images and simple animations
 - Brightness and on/off control
 

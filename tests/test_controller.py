@@ -219,3 +219,46 @@ def test_loop_rejects_bad_items():
 
     run(go())
     assert fakes.FakeSign.sent == []
+
+
+def test_weather_can_add_forecast_and_outlook_pages(monkeypatch):
+    from datetime import date
+
+    place = sources.Place("Baltimore", 39.29, -76.61)
+
+    async def find_place(session, query):
+        return place
+
+    async def fetch_weather(session, place, unit):
+        return sources.Weather("Baltimore", 40, 50, 30, 3, True, unit)
+
+    async def fetch_forecast(session, place, unit):
+        days = tuple(sources.DayOutlook(date(2026, 12, 21 + i), 50, 30, 3) for i in range(3))
+        return sources.Forecast("Baltimore", unit, 52, 34, 63, 80, days)
+
+    monkeypatch.setattr(sources, "find_place", find_place)
+    monkeypatch.setattr(sources, "fetch_weather", fetch_weather)
+    monkeypatch.setattr(sources, "fetch_forecast", fetch_forecast)
+    monkeypatch.setattr(ctl, "MIN_DWELL", 0.01)
+
+    async def go():
+        c = make()
+        await c.start_weather("Baltimore", forecast=True, outlook=True, dwell=0.01)
+        first = c.status()
+        seen = set()
+        for _ in range(40):
+            await asyncio.sleep(0.01)
+            seen.add(c.status()["text"])
+        await c.start_loop([{"type": "weather", "place": "x", "view": "outlook"}])
+        outlook = c.status()
+        with pytest.raises(ValueError):
+            await c.start_loop([{"type": "weather", "place": "x", "view": "weekly"}])
+        await c.close()
+        return first, seen, outlook
+
+    first, seen, outlook = run(go())
+    assert first["pages"] == 3
+    assert "next 24 hours and 3-day outlook" in first["detail"]
+    assert any("Baltimore 24h" in text and "Rain 80%" in text for text in seen)
+    assert any("{col}" in text for text in seen)
+    assert "{col}" in outlook["text"]

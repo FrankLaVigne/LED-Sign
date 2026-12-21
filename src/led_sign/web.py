@@ -187,6 +187,8 @@ async def weather(request: web.Request) -> web.Response:
         _seconds(data, "refresh_minutes", DEFAULT_WEATHER_REFRESH),
         with_clock=bool(data.get("with_clock")),
         dwell=_number(data, "seconds", DEFAULT_DWELL),
+        forecast=bool(data.get("forecast")),
+        outlook=bool(data.get("outlook")),
     )
     return web.json_response(controller.status())
 

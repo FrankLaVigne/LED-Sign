@@ -46,6 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
     live.add_argument("--stocks", metavar="SYMBOLS", help='scroll a stock ticker, for example "AAPL, MSFT"')
     live.add_argument("--weather", metavar="PLACES", help='show the weather for towns or postal codes, for example "Baltimore; 90210"')
     live.add_argument("--with-clock", action="store_true", help="with --weather: take turns with the time and date")
+    live.add_argument("--forecast", action="store_true", help="with --weather: add a page for the next 24 hours")
+    live.add_argument("--outlook", action="store_true", help="with --weather: add a page for the next three days")
     live.add_argument("--unit", choices=("F", "C"), default="F", help="temperature unit for --weather (default: F)")
     live.add_argument("--countdown", metavar="YYYY-MM-DD", help="count the days down to a date")
     live.add_argument("--label", default="", help="what --countdown is counting down to")
@@ -134,7 +136,8 @@ async def _live(args: argparse.Namespace) -> int:
             await controller.start_stocks(args.stocks, style)
         elif args.weather:
             await controller.start_weather(
-                args.weather, style, args.unit, with_clock=args.with_clock
+                args.weather, style, args.unit, with_clock=args.with_clock,
+                forecast=args.forecast, outlook=args.outlook,
             )
         else:
             await controller.start_countdown(args.countdown, args.label, style)
@@ -221,6 +224,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"{live[0]} does not take text")
     if args.with_clock and not args.weather:
         parser.error("--with-clock goes with --weather")
+    if (args.forecast or args.outlook) and not args.weather:
+        parser.error("--forecast and --outlook go with --weather")
 
     try:
         if args.scan:

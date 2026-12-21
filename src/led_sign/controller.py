@@ -43,6 +43,7 @@ DEFAULT_WEATHER_REFRESH = 900.0
 
 MODES = ("idle", "message", "clock", "worldclock", "stocks", "weather", "countdown", "loop")
 MAX_LOOP_ITEMS = 12
+WEATHER_VIEWS = ("now", "next24", "outlook")
 MAX_DWELL = 3600.0
 MAX_LABEL_LENGTH = 60
 
@@ -497,10 +498,14 @@ class SignController:
         *,
         with_clock: bool = False,
         dwell: float = DEFAULT_DWELL,
+        forecast: bool = False,
+        outlook: bool = False,
     ) -> None:
         """Show the weather for one or more places, one page each.
 
-        ``with_clock`` adds a page with the time and date.
+        ``forecast`` adds a page for each place's next 24 hours, ``outlook``
+        one for its next three days, and ``with_clock`` a page with the time
+        and date.
         """
         if unit.upper() not in ("F", "C"):
             raise ValueError("The temperature unit must be F or C.")
@@ -509,15 +514,23 @@ class SignController:
         places = [await sources.find_place(self._http(), place) for place in wanted]
         cache: dict = {"pages": [], "at": 0.0}
 
-        async def make_pages() -> list[str]:
+        async def make_pages() -> list[str | Page]:
             now = asyncio.get_running_loop().time()
             if not cache["pages"] or now - cache["at"] >= refresh:
-                cache["pages"] = [
-                    sources.weather_text(
-                        await sources.fetch_weather(self._http(), place, unit)
+                pages = []
+                for place in places:
+                    pages.append(
+                        sources.weather_text(
+                            await sources.fetch_weather(self._http(), place, unit)
+                        )
                     )
-                    for place in places
-                ]
+                    if forecast or outlook:
+                        ahead = await sources.fetch_forecast(self._http(), place, unit)
+                        if forecast:
+                            pages.append(sources.next_day_text(ahead))
+                        if outlook:
+                            pages.append(Page(sources.outlook_text(ahead), layout="auto"))
+                cache["pages"] = pages
                 cache["at"] = now
             clock = [clock_text(DEFAULT_CLOCK_FORMAT, datetime.now())] if with_clock else []
             return clock + cache["pages"]
@@ -526,6 +539,9 @@ class SignController:
         # stays right; the forecast itself is only fetched every ``refresh``.
         wait = self._until_next_minute if with_clock else (lambda: refresh)
         detail = ", ".join(place.label or place.name for place in places)
+        extras = [name for name, on in (("next 24 hours", forecast), ("3-day outlook", outlook)) if on]
+        if extras:
+            detail += " with " + " and ".join(extras)
         if with_clock:
             detail = "clock and " + detail
         await self._run_mode("weather", detail, style, make_pages, wait, dwell)
@@ -629,11 +645,21 @@ class SignController:
             unit = str(item.get("unit") or "F").upper()
             if unit not in ("F", "C"):
                 raise ValueError("The temperature unit must be F or C.")
+            view = str(item.get("view") or "now")
+            if view not in WEATHER_VIEWS:
+                raise ValueError(f"A weather page's view must be one of {WEATHER_VIEWS}.")
             place = await sources.find_place(self._http(), str(item.get("place") or ""))
 
             async def weather() -> str:
-                return sources.weather_text(
-                    await sources.fetch_weather(self._http(), place, unit)
+                if view == "now":
+                    return sources.weather_text(
+                        await sources.fetch_weather(self._http(), place, unit)
+                    )
+                ahead = await sources.fetch_forecast(self._http(), place, unit)
+                return (
+                    sources.next_day_text(ahead)
+                    if view == "next24"
+                    else sources.outlook_text(ahead)
                 )
 
             return cached(weather, DEFAULT_WEATHER_REFRESH, None)

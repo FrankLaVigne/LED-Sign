@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -296,6 +296,131 @@ async def fetch_weather(
         raise SourceError(f"Could not get the weather for {place.name}: {err}.") from err
     except (KeyError, IndexError, TypeError, ValueError) as err:
         raise SourceError(f"Could not read the weather for {place.name}.") from err
+
+
+@dataclass(frozen=True)
+class DayOutlook:
+    day: date
+    high: float
+    low: float
+    code: int
+
+
+@dataclass(frozen=True)
+class Forecast:
+    """The next 24 hours as one summary, and the days after today."""
+
+    place: str
+    unit: str
+    high: float  # over the next 24 hours
+    low: float
+    code: int  # the roughest weather expected in the next 24 hours
+    wet_chance: int | None  # highest chance of rain or snow, in percent
+    days: tuple[DayOutlook, ...]
+
+
+OUTLOOK_DAYS = 3
+# From this chance up, the 24-hour page names the chance instead of the sky.
+WET_CHANCE_SHOWN = 20
+
+
+def _roughness(code: int) -> tuple[int, int]:
+    """Order weather codes so that the one most worth warning about is highest."""
+    if code >= 95:
+        rank = 5  # thunderstorm
+    elif 71 <= code <= 77 or code in (85, 86):
+        rank = 4  # snow
+    elif 51 <= code <= 67 or 80 <= code <= 82:
+        rank = 3  # rain
+    elif code in (45, 48):
+        rank = 2  # fog
+    else:
+        rank = 1
+    return rank, code
+
+
+async def fetch_forecast(
+    session: aiohttp.ClientSession, place: Place, unit: str = "F"
+) -> Forecast:
+    unit = unit.upper()
+    if unit not in ("F", "C"):
+        raise ValueError("The temperature unit must be F or C.")
+    try:
+        data = await _get_json(
+            session,
+            FORECAST_URL,
+            latitude=f"{place.latitude:.4f}",
+            longitude=f"{place.longitude:.4f}",
+            hourly="temperature_2m,weather_code,precipitation_probability",
+            forecast_hours="24",
+            daily="weather_code,temperature_2m_max,temperature_2m_min",
+            forecast_days=str(OUTLOOK_DAYS + 1),
+            temperature_unit="fahrenheit" if unit == "F" else "celsius",
+            timezone="auto",
+        )
+        hourly = data["hourly"]
+        temperatures = [float(value) for value in hourly["temperature_2m"] if value is not None]
+        codes = [int(value) for value in hourly["weather_code"] if value is not None]
+        chances = [
+            int(value)
+            for value in hourly.get("precipitation_probability") or []
+            if value is not None
+        ]
+        daily = data["daily"]
+        # The first day is today, which the other pages already cover.
+        days = tuple(
+            DayOutlook(
+                day=date.fromisoformat(daily["time"][index]),
+                high=float(daily["temperature_2m_max"][index]),
+                low=float(daily["temperature_2m_min"][index]),
+                code=int(daily["weather_code"][index]),
+            )
+            for index in range(1, len(daily["time"]))
+        )[:OUTLOOK_DAYS]
+        if not days:
+            raise ValueError("no days")
+        return Forecast(
+            place=place.label or place.name,
+            unit=unit,
+            high=max(temperatures),
+            low=min(temperatures),
+            code=max(codes, key=_roughness),
+            wet_chance=max(chances) if chances else None,
+            days=days,
+        )
+    except SourceError as err:
+        raise SourceError(f"Could not get the forecast for {place.name}: {err}.") from err
+    except (KeyError, IndexError, TypeError, ValueError) as err:
+        raise SourceError(f"Could not read the forecast for {place.name}.") from err
+
+
+def next_day_text(forecast: Forecast) -> str:
+    """The next 24 hours: a large icon, the place, then the range and the sky."""
+    description, emoji = describe_weather(forecast.code)
+    rank = _roughness(forecast.code)[0]
+    if forecast.wet_chance is not None and forecast.wet_chance >= WET_CHANCE_SHOWN:
+        kind = {5: "Storm", 4: "Snow"}.get(rank, "Rain")
+        description = f"{kind} {forecast.wet_chance}%"
+    top = f"{forecast.place} 24h"
+    if emoji:
+        top = f"{{icon:{emoji}}}{top}"
+    bottom = (
+        f"{{{WARM}}}H{round(forecast.high)}\u00b0{{}} "
+        f"{{{COOL}}}L{round(forecast.low)}\u00b0{{}} {description}"
+    ).strip()
+    return f"{top}\n{bottom}"
+
+
+def outlook_text(forecast: Forecast) -> str:
+    """The days after today, one column each: day and icon, then high and low."""
+    columns = []
+    for day in forecast.days:
+        emoji = describe_weather(day.code)[1]
+        columns.append(
+            f"{day.day:%a} {emoji}".strip()
+            + f"\n{{{WARM}}}{round(day.high)}\u00b0{{}} {{{COOL}}}{round(day.low)}\u00b0{{}}"
+        )
+    return "{col}".join(columns)
 
 
 def weather_text(weather: Weather) -> str:
