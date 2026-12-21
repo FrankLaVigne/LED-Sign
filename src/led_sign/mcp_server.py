@@ -160,6 +160,23 @@ async def show_countdown(
 
 
 @server.tool()
+async def show_loop(items: list[dict], seconds: float = 15) -> str:
+    """Take turns between several pages, each staying `seconds` (at least 5).
+
+    Each item is an object with a "type" and that type's fields:
+    {"type": "message", "text": "...", "color": "white"},
+    {"type": "clock"},
+    {"type": "weather", "place": "Baltimore", "unit": "F"},
+    {"type": "countdown", "date": "YYYY-MM-DD", "label": "..."},
+    {"type": "stocks", "symbols": "AAPL, MSFT"},
+    {"type": "worldclock", "places": "UTC; London"}.
+    An item may carry its own "seconds".
+    """
+    body = {"items": items, "seconds": seconds, **_style("white", "black")}
+    return _summary(await _call("POST", "/api/loop", body))
+
+
+@server.tool()
 async def stop_updates() -> str:
     """Stop the clock, world clock, ticker, weather or countdown from updating.
 

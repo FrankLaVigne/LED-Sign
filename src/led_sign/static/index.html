@@ -11,6 +11,7 @@
     --good: #3ddc84; --bad: #ff5d5d; --radius: 12px;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body {
     margin: 0; background: var(--bg); color: var(--text);
     font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -95,12 +96,23 @@
   <div class="sign"><canvas id="led" width="1152" height="192" aria-label="Preview of the sign"></canvas></div>
   <div class="caption"><span id="capLeft">Preview</span><span id="capRight"></span></div>
 
+  <section class="card" id="nowCard" style="margin:0 0 14px">
+    <div class="row" style="justify-content:space-between">
+      <div>
+        <div id="nowMode" style="font-weight:600">Nothing sent yet</div>
+        <div class="note" id="nowDetail"></div>
+      </div>
+      <button class="primary" id="stop" hidden>Stop updating</button>
+    </div>
+    <div class="note error" id="statusError" style="margin-top:8px"></div>
+  </section>
   <div class="tabs" role="tablist">
     <button role="tab" data-tab="message" aria-selected="true">Message<span class="live"></span></button>
     <button role="tab" data-tab="clock" aria-selected="false">Clock<span class="live"></span></button>
     <button role="tab" data-tab="stocks" aria-selected="false">Stocks<span class="live"></span></button>
     <button role="tab" data-tab="weather" aria-selected="false">Weather<span class="live"></span></button>
     <button role="tab" data-tab="countdown" aria-selected="false">Countdown<span class="live"></span></button>
+    <button role="tab" data-tab="loop" aria-selected="false">Loop<span class="live"></span></button>
   </div>
 
   <section class="card" id="tab-message">
@@ -171,6 +183,8 @@
     <label for="location">Places</label>
     <textarea id="location" rows="2" style="font-size:15px" placeholder="Baltimore, Maryland; 90210; London" spellcheck="false"></textarea>
     <div class="hint">A town or a postal code. Add a state or country after a comma to pick between places with the same name. For several places, separate them with semicolons or put one on each line; the sign shows them in turn. Weather comes from Open-Meteo.</div>
+    <label for="weatherSeconds">Seconds per page, when there is more than one</label>
+    <input type="text" id="weatherSeconds" inputmode="numeric" value="15" style="max-width:120px">
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:14px"><input type="checkbox" id="withClock" style="width:17px;height:17px;accent-color:var(--accent)"> Take turns with the time and date</label>
     <div class="label">Temperature</div>
     <div class="seg" id="unit">
@@ -180,6 +194,28 @@
     <div class="actions">
       <button class="primary" data-start="weather">Show the weather</button>
       <span class="note" data-note="weather"></span>
+    </div>
+  </section>
+
+  <section class="card" id="tab-loop" hidden>
+    <p class="note" style="margin-top:0">Build a list of pages for the sign to take turns between. Each page stays for the number of seconds you give it. Use "Stop updating" at the top to turn the loop off.</p>
+    <div id="loopItems"></div>
+    <div class="row" style="margin-top:12px">
+      <select id="loopAdd" style="width:auto;flex:1;min-width:160px">
+        <option value="message">Message</option>
+        <option value="clock">Time and date</option>
+        <option value="weather">Weather</option>
+        <option value="countdown">Countdown</option>
+        <option value="stocks">Stock ticker</option>
+        <option value="worldclock">World clock</option>
+      </select>
+      <button class="ghost" id="loopAddBtn">Add page</button>
+    </div>
+    <label for="loopSeconds">Seconds per page (unless a page has its own)</label>
+    <input type="text" id="loopSeconds" inputmode="numeric" value="15" style="max-width:120px">
+    <div class="actions">
+      <button class="primary" data-start="loop">Start the loop</button>
+      <span class="note" data-note="loop"></span>
     </div>
   </section>
 
@@ -201,16 +237,6 @@
     </div>
   </section>
 
-  <section class="card">
-    <div class="row" style="justify-content:space-between">
-      <div>
-        <div id="nowMode" style="font-weight:600">Nothing sent yet</div>
-        <div class="note" id="nowDetail"></div>
-      </div>
-      <button class="ghost" id="stop" hidden>Stop updating</button>
-    </div>
-    <div class="note error" id="statusError" style="margin-top:8px"></div>
-  </section>
 </main>
 
 <script>
@@ -286,6 +312,11 @@ function previewRequest() {
     if (s && s.mode === "worldclock" && s.text) return { label: "On the sign now", params: { ...plain, layout: "scroll", text: s.text } };
     return { label: "Clock", params: { ...plain, layout: "static", clock: 1 } };
   }
+  if (state.tab === "loop") {
+    const live = s && s.mode === "loop" && s.text;
+    if (!live) return { label: "Start the loop to see it here", params: { ...plain, text: "" } };
+    return { label: "On the sign now", params: { ...plain, color: s.style.color, layout: s.style.layout, text: s.text } };
+  }
   if (state.tab === "countdown") {
     const day = $("countDate").value;
     if (!day) return { label: "Pick a date", params: { ...plain, text: "" } };
@@ -354,7 +385,7 @@ async function run(button, note, work, done) {
   }
 }
 
-const MODE_NAMES = { idle: "Not updating", message: "Showing a message", clock: "Showing the clock", worldclock: "Showing the world clock", stocks: "Showing the stock ticker", weather: "Showing the weather", countdown: "Showing a countdown" };
+const MODE_NAMES = { idle: "Not updating", message: "Showing a message", clock: "Showing the clock", worldclock: "Showing the world clock", loop: "Running a loop", stocks: "Showing the stock ticker", weather: "Showing the weather", countdown: "Showing a countdown" };
 
 function applyStatus(s) {
   const changed = !state.status || state.status.text !== s.text || state.status.mode !== s.mode
@@ -366,7 +397,7 @@ function applyStatus(s) {
   $("nowMode").textContent = s.sent_at || s.mode !== "idle" ? MODE_NAMES[s.mode] || s.mode : "Nothing sent yet";
   $("nowDetail").textContent = [s.detail, s.pages > 1 && `${s.pages} pages in turn`, sent && `last sent ${sent}`].filter(Boolean).join(" · ");
   $("statusError").textContent = s.error || "";
-  $("stop").hidden = !["clock", "worldclock", "stocks", "weather", "countdown"].includes(s.mode);
+  $("stop").hidden = !["clock", "worldclock", "stocks", "weather", "countdown", "loop"].includes(s.mode);
   document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("running", b.dataset.tab === (s.mode === "worldclock" ? "clock" : s.mode) && s.mode !== "message"));
   if (changed && state.tab !== "message") schedulePreview();
 }
@@ -458,7 +489,8 @@ const STARTERS = {
   clock: () => post("/api/clock", {}),
   worldclock: () => post("/api/worldclock", { places: $("cities").value }),
   stocks: () => post("/api/stocks", { symbols: $("symbols").value, refresh_minutes: Number($("stockRefresh").value) }),
-  weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked }),
+  weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked, seconds: $("weatherSeconds").value }),
+  loop: () => post("/api/loop", { items: loopItems, seconds: $("loopSeconds").value }),
   countdown: () => post("/api/countdown", { date: $("countDate").value, label: $("countLabel").value }),
 };
 $("countDate").oninput = schedulePreview;
@@ -477,12 +509,79 @@ document.querySelectorAll("[data-start]").forEach((button) => {
 });
 $("stop").onclick = () => post("/api/stop", {}).catch((err) => { $("statusError").textContent = err.message; });
 
+// ---- loop builder ---------------------------------------------------------
+const LOOP_FIELDS = {
+  message: [["text", "Text", "Open until 9"], ["color", "Colour", "white"]],
+  clock: [],
+  weather: [["place", "Town or postal code", "Baltimore"], ["unit", "F or C", "F"]],
+  countdown: [["date", "Date (YYYY-MM-DD)", "2027-01-01"], ["label", "What is it?", "New Year"]],
+  stocks: [["symbols", "Symbols", "AAPL, MSFT"]],
+  worldclock: [["places", "Cities", "UTC; London; Tokyo"]],
+};
+const LOOP_NAMES = { message: "Message", clock: "Time and date", weather: "Weather", countdown: "Countdown", stocks: "Stock ticker", worldclock: "World clock" };
+let loopItems = [];
+try { loopItems = JSON.parse(localStorage.getItem("loopItems") || "[]").filter((item) => LOOP_FIELDS[item.type]); } catch { loopItems = []; }
+if (!loopItems.length) loopItems = [{ type: "clock" }, { type: "weather", place: "", unit: "F" }];
+
+function saveLoop() { try { localStorage.setItem("loopItems", JSON.stringify(loopItems)); } catch { /* ignore */ } }
+
+function drawLoop() {
+  const box = $("loopItems");
+  box.replaceChildren();
+  loopItems.forEach((item, index) => {
+    const row = document.createElement("div");
+    row.className = "row";
+    row.style.cssText = "border:1px solid var(--line);border-radius:9px;padding:8px 10px;margin-top:8px;background:var(--bg)";
+    const name = document.createElement("strong");
+    name.textContent = `${index + 1}. ${LOOP_NAMES[item.type]}`;
+    name.style.cssText = "min-width:118px;font-size:14px";
+    row.appendChild(name);
+    const field = (key, label, placeholder, width) => {
+      const input = document.createElement("input");
+      input.type = "text"; input.value = item[key] ?? ""; input.placeholder = placeholder;
+      input.setAttribute("aria-label", `${label}, page ${index + 1}`); input.title = label;
+      input.style.cssText = `flex:${width ? "0 0 " + width : "1 1 120px"};min-width:${width || "110px"};padding:7px 9px`;
+      input.oninput = () => { item[key] = input.value; saveLoop(); };
+      row.appendChild(input);
+    };
+    LOOP_FIELDS[item.type].forEach(([key, label, placeholder]) => field(key, label, placeholder, key === "unit" ? "64px" : key === "color" ? "92px" : ""));
+    field("seconds", "Seconds on the sign", "sec", "58px");
+    const move = (label, by, off) => {
+      const b = document.createElement("button");
+      b.className = "ghost"; b.textContent = label; b.disabled = off; b.style.padding = "5px 9px";
+      b.setAttribute("aria-label", `Move page ${index + 1} ${by < 0 ? "up" : "down"}`);
+      b.onclick = () => { loopItems.splice(index + by, 0, loopItems.splice(index, 1)[0]); saveLoop(); drawLoop(); };
+      row.appendChild(b);
+    };
+    move("↑", -1, index === 0);
+    move("↓", 1, index === loopItems.length - 1);
+    const remove = document.createElement("button");
+    remove.className = "ghost"; remove.textContent = "✕"; remove.style.padding = "5px 9px";
+    remove.setAttribute("aria-label", `Remove page ${index + 1}`);
+    remove.onclick = () => { loopItems.splice(index, 1); saveLoop(); drawLoop(); };
+    row.appendChild(remove);
+    box.appendChild(row);
+  });
+  if (!loopItems.length) {
+    const empty = document.createElement("div");
+    empty.className = "note"; empty.textContent = "No pages yet. Add one below.";
+    box.appendChild(empty);
+  }
+}
+$("loopAddBtn").onclick = () => {
+  const type = $("loopAdd").value;
+  const item = { type };
+  if (type === "weather") item.unit = "F";
+  loopItems.push(item); saveLoop(); drawLoop();
+};
+drawLoop();
+
 // ---- tabs ----------------------------------------------------------------
 document.querySelectorAll(".tabs button").forEach((button) => {
   button.onclick = () => {
     state.tab = button.dataset.tab;
     document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
-    ["message", "clock", "stocks", "weather", "countdown"].forEach((name) => { $("tab-" + name).hidden = name !== state.tab; });
+    ["message", "clock", "stocks", "weather", "countdown", "loop"].forEach((name) => { $("tab-" + name).hidden = name !== state.tab; });
     schedulePreview();
   };
 });

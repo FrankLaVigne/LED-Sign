@@ -25,8 +25,9 @@ Then open <http://127.0.0.1:8000>. The page has a live preview of the sign and o
 | Stocks | A scrolling ticker: price and the day's change in green or red. |
 | Weather | An icon, the temperature, and today's high and low, for one or more towns or postal codes. It can take turns with the clock. |
 | Countdown | The number of days left until a date. |
+| Loop | Your own list of pages (messages, clock, weather, countdown, stocks, world clock) that take turns, each for the number of seconds you choose. |
 
-Everything except a plain message keeps itself up to date for as long as the web app is running. "Stop updating" freezes the sign on what it shows.
+Everything except a plain message keeps itself up to date for as long as the web app is running. The bar under the preview says what is running, and its "Stop updating" button freezes the sign on what it shows. Sending a message also stops whatever was running.
 
 By default only this computer can open the page. `uv run sign-web --host 0.0.0.0` lets other devices on your network use it, such as a phone. There is no password, so anyone on that network can then change the sign.
 
@@ -54,7 +55,7 @@ The modes from `--clock` down to `--countdown` run until you press Ctrl-C. `uv r
 
 ## MCP server for AI agents
 
-`uv run sign-mcp` is an [MCP](https://modelcontextprotocol.io/) server with tools to show a message, the clock, a world clock, stocks, weather or a countdown, to stop updates, and to read the sign's status. It talks to the web app, so `uv run sign-web` has to be running. Set `LED_SIGN_URL` if the web app is not at `http://127.0.0.1:8000`.
+`uv run sign-mcp` is an [MCP](https://modelcontextprotocol.io/) server with tools to show a message, the clock, a world clock, stocks, weather, a countdown or a loop of pages, to stop updates, and to read the sign's status. It talks to the web app, so `uv run sign-web` has to be running. Set `LED_SIGN_URL` if the web app is not at `http://127.0.0.1:8000`.
 
 The repo's `.mcp.json` registers it for Claude Code when you work in this folder. For another client, point it at:
 

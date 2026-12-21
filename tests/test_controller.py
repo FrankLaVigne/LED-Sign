@@ -171,3 +171,51 @@ def test_overlapping_starts_leave_only_one_mode_running(monkeypatch):
     assert status["mode"] == "message"
     assert status["text"] == "My message"
     assert sent_after == sent_before  # nothing kept sending behind the message
+
+
+def test_loop_mixes_pages_with_their_own_colours_and_times(monkeypatch):
+    monkeypatch.setattr(ctl, "MIN_DWELL", 0.01)
+
+    async def go():
+        c = make()
+        await c.start_loop(
+            [
+                {"type": "message", "text": "Open", "color": "#00ff00", "seconds": 0.01},
+                {"type": "clock", "seconds": 0.01},
+                {"type": "countdown", "date": "2999-01-01", "label": "Later", "seconds": 0.01},
+            ],
+            seconds=0.01,
+        )
+        first = c.status()
+        await asyncio.sleep(0.15)
+        later = c.status()
+        await c.stop()
+        sent = len(fakes.FakeSign.sent)
+        await asyncio.sleep(0.05)
+        after_stop = len(fakes.FakeSign.sent)
+        await c.close()
+        return first, later, sent, after_stop
+
+    first, later, sent, after_stop = run(go())
+    assert first["mode"] == "loop"
+    assert first["text"] == "Open"
+    assert first["style"]["color"] == "#00ff00"
+    assert first["pages"] == 3
+    assert sent >= 4  # it went round at least once
+    assert after_stop == sent  # stop really stops
+    assert later["mode"] == "loop"
+
+
+def test_loop_rejects_bad_items():
+    async def go():
+        c = make()
+        for items in ([], [{"type": "nope"}], [{"type": "message"}], ["clock"],
+                      [{"type": "countdown", "date": "soon"}],
+                      [{"type": "clock", "seconds": "long"}],
+                      [{"type": "clock"}] * 13):
+            with pytest.raises(ValueError):
+                await c.start_loop(items)
+        await c.close()
+
+    run(go())
+    assert fakes.FakeSign.sent == []

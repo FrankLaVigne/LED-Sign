@@ -19,6 +19,7 @@ from aiohttp import web
 from . import sources
 from .controller import (
     DEFAULT_CLOCK_FORMAT,
+    DEFAULT_DWELL,
     DEFAULT_SPEED,
     DEFAULT_STOCK_REFRESH,
     DEFAULT_WEATHER_REFRESH,
@@ -80,6 +81,16 @@ def _seconds(data: dict, key: str, default: float) -> float:
         return float(value) * 60
     except (TypeError, ValueError):
         raise ValueError("The refresh time must be a number of minutes.") from None
+
+
+def _number(data: dict, key: str, default: float) -> float:
+    value = data.get(key)
+    if value is None or value == "":
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"'{key}' must be a number.") from None
 
 
 @web.middleware
@@ -175,7 +186,18 @@ async def weather(request: web.Request) -> web.Response:
         str(data.get("unit") or "F"),
         _seconds(data, "refresh_minutes", DEFAULT_WEATHER_REFRESH),
         with_clock=bool(data.get("with_clock")),
+        dwell=_number(data, "seconds", DEFAULT_DWELL),
     )
+    return web.json_response(controller.status())
+
+
+async def loop(request: web.Request) -> web.Response:
+    controller = request.app[CONTROLLER]
+    data = await _body(request)
+    items = data.get("items")
+    if not isinstance(items, list):
+        raise ValueError("Give the pages of the loop as a list.")
+    await controller.start_loop(items, _style(data), _number(data, "seconds", DEFAULT_DWELL))
     return web.json_response(controller.status())
 
 
@@ -221,6 +243,7 @@ def create_app(controller: SignController, *, locate_on_start: bool = True) -> w
             web.post("/api/stocks", stocks),
             web.post("/api/weather", weather),
             web.post("/api/countdown", countdown),
+            web.post("/api/loop", loop),
             web.post("/api/stop", stop),
         ]
     )

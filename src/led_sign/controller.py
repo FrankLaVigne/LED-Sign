@@ -41,7 +41,9 @@ MIN_REFRESH = 60.0
 DEFAULT_STOCK_REFRESH = 300.0
 DEFAULT_WEATHER_REFRESH = 900.0
 
-MODES = ("idle", "message", "clock", "worldclock", "stocks", "weather", "countdown")
+MODES = ("idle", "message", "clock", "worldclock", "stocks", "weather", "countdown", "loop")
+MAX_LOOP_ITEMS = 12
+MAX_DWELL = 3600.0
 MAX_LABEL_LENGTH = 60
 
 SEND_ERRORS = (ble.SignError, ble.SignNotFound, BleakError, TimeoutError, OSError)
@@ -71,6 +73,28 @@ class Style:
         if not 0 <= self.speed <= 255:
             raise ValueError("The speed must be between 0 and 255.")
         return self
+
+
+@dataclass(frozen=True)
+class Page:
+    """One picture in a live mode, with optional overrides of the mode's style."""
+
+    text: str
+    color: str | None = None
+    layout: str | None = None
+    seconds: float | None = None  # how long it stays when pages take turns
+
+    def styled(self, style: Style) -> Style:
+        changes = {}
+        if self.color:
+            changes["color"] = self.color
+        if self.layout:
+            changes["layout"] = self.layout
+        return replace(style, **changes) if changes else style
+
+
+def as_page(item: str | Page) -> Page:
+    return item if isinstance(item, Page) else Page(item)
 
 
 def with_line_breaks(text: str) -> str:
@@ -345,69 +369,70 @@ class SignController:
         mode: str,
         detail: str,
         style: Style,
-        make_pages: Callable[[], Awaitable[list[str]]],
+        make_pages: Callable[[], Awaitable[list[str | Page]]],
         wait: Callable[[], float],
         dwell: float = DEFAULT_DWELL,
     ) -> None:
         """Show make_pages() now, then keep it fresh in the background.
 
         With one page, it is sent again only when its text changes. With
-        several, the sign is sent the next page every ``dwell`` seconds.
+        several, the sign is sent the next page when the current one has had
+        its turn (``dwell`` seconds unless the page says otherwise).
         ``wait()`` says how long until the pages should be made again. The
         first send happens here so that the caller sees its errors.
         """
         style = style.checked()
-        dwell = max(MIN_DWELL, float(dwell))
+        dwell = min(MAX_DWELL, max(MIN_DWELL, float(dwell)))
         async with self._mode_lock:
             await self._stop_mode()
             if self.mode != "message":
                 self.mode, self.detail, self.pages = "idle", "", 1
-            pages = await make_pages()
-            await self._send(pages[0], style)
+            pages = [as_page(page) for page in await make_pages()]
+            await self._send(pages[0].text, pages[0].styled(style))
             self.mode, self.detail, self.pages = mode, detail, len(pages)
-            self._mode_task = asyncio.create_task(self._keep_fresh(mode, style, pages, make_pages, wait, dwell))
+            self._mode_task = asyncio.create_task(
+                self._keep_fresh(mode, style, pages, make_pages, wait, dwell)
+            )
 
     async def _keep_fresh(
         self,
         mode: str,
         style: Style,
-        pages: list[str],
-        make_pages: Callable[[], Awaitable[list[str]]],
+        pages: list[Page],
+        make_pages: Callable[[], Awaitable[list[str | Page]]],
         wait: Callable[[], float],
         dwell: float,
     ) -> None:
         """Background task of a live mode: re-send pages as they change or turn."""
-
-        async def loop() -> None:
-            nonlocal pages
-            index = 0
-            clock = asyncio.get_running_loop().time
-            refresh_at = clock() + wait()
-            while True:
-                until_refresh = max(0.0, refresh_at - clock())
-                await asyncio.sleep(min(dwell, until_refresh) if len(pages) > 1 else until_refresh)
-                try:
-                    shown = pages[index % len(pages)]
-                    if clock() >= refresh_at:
-                        pages = await make_pages()
-                        self.pages = len(pages)
-                        refresh_at = clock() + wait()
-                        if len(pages) == 1:
-                            index = 0
-                            if pages[0] != shown:
-                                await self._send(pages[0], style)
-                            self.error = ""
-                            continue
-                    if len(pages) > 1:
-                        index = (index + 1) % len(pages)
-                        await self._send(pages[index], style)
-                    self.error = ""
-                except (ValueError, sources.SourceError, *SEND_ERRORS) as err:
-                    self.error = str(err) or type(err).__name__
-                    LOGGER.warning("%s update failed: %s", mode, self.error)
-                    await asyncio.sleep(RETRY_DELAY)
-
-        await loop()
+        index = 0
+        clock = asyncio.get_running_loop().time
+        refresh_at = clock() + wait()
+        turn_at = clock() + (pages[0].seconds or dwell)
+        while True:
+            if len(pages) > 1:
+                await asyncio.sleep(max(0.0, min(refresh_at, turn_at) - clock()))
+            else:
+                await asyncio.sleep(max(0.0, refresh_at - clock()))
+            try:
+                shown = pages[index % len(pages)]
+                if clock() >= refresh_at:
+                    pages = [as_page(page) for page in await make_pages()]
+                    self.pages = len(pages)
+                    refresh_at = clock() + wait()
+                    index %= len(pages)
+                    if pages[index] != shown and (len(pages) == 1 or clock() < turn_at):
+                        # The page on show changed (the clock ticked, say).
+                        await self._send(pages[index].text, pages[index].styled(style))
+                if len(pages) > 1 and clock() >= turn_at:
+                    index = (index + 1) % len(pages)
+                    await self._send(pages[index].text, pages[index].styled(style))
+                    turn_at = clock() + min(MAX_DWELL, max(MIN_DWELL, pages[index].seconds or dwell))
+                self.error = ""
+            except (ValueError, sources.SourceError, *SEND_ERRORS) as err:
+                self.error = str(err) or type(err).__name__
+                LOGGER.warning("%s update failed: %s", mode, self.error)
+                await asyncio.sleep(RETRY_DELAY)
+                turn_at = clock()
 
     @staticmethod
     def _until_next_minute() -> float:
@@ -521,6 +546,125 @@ class SignController:
 
         detail = f"{label + ', ' if label else ''}{target.isoformat()}"
         await self._run_mode("countdown", detail, style, make_pages, self._until_next_minute)
+
+    async def start_loop(
+        self, items: list[dict], style: Style = Style(), seconds: float = DEFAULT_DWELL
+    ) -> None:
+        """Take turns between any mix of pages.
+
+        Each item is a dict with a ``type`` (message, clock, weather,
+        countdown, stocks or worldclock), that type's own fields, and
+        optionally ``seconds`` for how long it stays.
+        """
+        if not isinstance(items, list) or not items:
+            raise ValueError("Add at least one page to the loop.")
+        if len(items) > MAX_LOOP_ITEMS:
+            raise ValueError(f"A loop can have at most {MAX_LOOP_ITEMS} pages.")
+        makers = [await self._loop_maker(item) for item in items]
+        names = [str(item.get("type")) for item in items]
+
+        async def make_pages() -> list[Page]:
+            return [await maker() for maker in makers]
+
+        await self._run_mode(
+            "loop", ", ".join(names), style, make_pages, self._until_next_minute, seconds
+        )
+
+    async def _loop_maker(self, item: dict) -> Callable[[], Awaitable[Page]]:
+        """Check one loop item and return a function that makes its page."""
+        if not isinstance(item, dict):
+            raise ValueError("Each loop page must be an object with a type.")
+        kind = item.get("type")
+        seconds = item.get("seconds")
+        if seconds in ("", None):
+            seconds = None
+        else:
+            try:
+                seconds = min(MAX_DWELL, max(MIN_DWELL, float(seconds)))
+            except (TypeError, ValueError):
+                raise ValueError("The seconds for a page must be a number.") from None
+        color = item.get("color") or None
+        if color:
+            Style(color=str(color)).checked()
+
+        def cached(fetch: Callable[[], Awaitable[str]], every: float, layout: str | None):
+            state = {"text": "", "at": float("-inf")}
+
+            async def make() -> Page:
+                now = asyncio.get_running_loop().time()
+                if now - state["at"] >= every:
+                    state["text"], state["at"] = await fetch(), now
+                return Page(state["text"], color, layout, seconds)
+
+            return make
+
+        if kind == "message":
+            text = item.get("text")
+            if not isinstance(text, str):
+                raise ValueError("A message page needs its text.")
+            layout = item.get("layout") or None
+            self.preview(text, Style(color=color or "white", layout=layout or "auto"))
+
+            async def message() -> Page:
+                return Page(text, color, layout, seconds)
+
+            return message
+        if kind == "clock":
+
+            async def clock() -> Page:
+                return Page(
+                    clock_text(DEFAULT_CLOCK_FORMAT, datetime.now()), color, "static", seconds
+                )
+
+            return clock
+        if kind == "countdown":
+            target = parse_date(str(item.get("date") or ""))
+            label = " ".join(str(item.get("label") or "").split())[:MAX_LABEL_LENGTH]
+
+            async def countdown() -> Page:
+                return Page(countdown_text(target, label, date.today()), color, None, seconds)
+
+            return countdown
+        if kind == "weather":
+            unit = str(item.get("unit") or "F").upper()
+            if unit not in ("F", "C"):
+                raise ValueError("The temperature unit must be F or C.")
+            place = await sources.find_place(self._http(), str(item.get("place") or ""))
+
+            async def weather() -> str:
+                return sources.weather_text(
+                    await sources.fetch_weather(self._http(), place, unit)
+                )
+
+            return cached(weather, DEFAULT_WEATHER_REFRESH, None)
+        if kind == "stocks":
+            wanted = sources.parse_symbols(item.get("symbols") or "")
+
+            async def stocks() -> str:
+                quotes, failed = await sources.fetch_quotes(self._http(), wanted)
+                if not quotes:
+                    raise sources.SourceError(
+                        "No quotes could be fetched for " + ", ".join(failed) + "."
+                    )
+                return sources.ticker_text(quotes)
+
+            return cached(stocks, DEFAULT_STOCK_REFRESH, "scroll")
+        if kind == "worldclock":
+            wanted_places = sources.parse_places(item.get("places") or "")
+            found = [
+                await sources.find_clock_place(self._http(), place) for place in wanted_places
+            ]
+
+            async def worldclock() -> Page:
+                return Page(
+                    sources.world_clock_text(found, datetime.now(timezone.utc)),
+                    color,
+                    "scroll",
+                    seconds,
+                )
+
+            return worldclock
+        raise ValueError(f"Unknown kind of loop page: {kind!r}.")
 
     async def close(self) -> None:
         async with self._mode_lock:
