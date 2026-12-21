@@ -135,3 +135,39 @@ def test_clock_and_countdown_text():
     assert ctl.countdown_text(today, "Party", today) == "Today:\nParty"
     assert ctl.countdown_text(date(2026, 12, 25), "", today) == "5 days to go"
     assert ctl.countdown_text(date(2026, 12, 18), "Party", today) == "2 days since\nParty"
+
+
+def test_overlapping_starts_leave_only_one_mode_running(monkeypatch):
+    """Two live modes started at once must not leave one that cannot be stopped."""
+    monkeypatch.setattr(ctl, "MIN_DWELL", 0.01)
+
+    async def go():
+        c = make()
+
+        def slow(name):
+            async def pages():
+                await asyncio.sleep(0.05)  # like a slow weather lookup
+                return [f"{name} ONE", f"{name} TWO"]
+
+            return pages
+
+        first = asyncio.create_task(
+            c._run_mode("weather", "a", ctl.Style(), slow("WEATHER"), lambda: 999, dwell=0.01)
+        )
+        await asyncio.sleep(0.01)
+        second = asyncio.create_task(
+            c._run_mode("stocks", "b", ctl.Style(), slow("STOCKS"), lambda: 999, dwell=0.01)
+        )
+        await asyncio.gather(first, second)
+        await c.show_message("My message")
+        sent_before = len(fakes.FakeSign.sent)
+        await asyncio.sleep(0.2)
+        status = c.status()
+        sent_after = len(fakes.FakeSign.sent)
+        await c.close()
+        return status, sent_before, sent_after
+
+    status, sent_before, sent_after = run(go())
+    assert status["mode"] == "message"
+    assert status["text"] == "My message"
+    assert sent_after == sent_before  # nothing kept sending behind the message

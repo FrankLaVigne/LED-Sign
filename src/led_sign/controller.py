@@ -152,7 +152,11 @@ class SignController:
         self._find_sign = find_sign
         self._make_sign = make_sign
         self._idle_disconnect = idle_disconnect
-        self._lock = asyncio.Lock()
+        self._lock = asyncio.Lock()  # one Bluetooth operation at a time
+        # One mode change at a time. Without this, two overlapping requests
+        # could each start a background task and only the later one could
+        # ever be stopped.
+        self._mode_lock = asyncio.Lock()
         self._device = None
         self._sign: ble.Sign | None = None
         self._idle_task: asyncio.Task | None = None
@@ -323,16 +327,18 @@ class SignController:
     async def show_message(self, text: str, style: Style = Style()) -> render.Rendered:
         style = style.checked()
         self.preview(text, style)  # reject bad text before touching the sign
-        await self._stop_mode()
-        rendered = await self._send(text, style)
-        self.mode, self.detail, self.pages = "message", "", 1
-        return rendered
+        async with self._mode_lock:
+            await self._stop_mode()
+            rendered = await self._send(text, style)
+            self.mode, self.detail, self.pages = "message", "", 1
+            return rendered
 
     async def stop(self) -> None:
         """Stop updating. The sign keeps showing whatever it has."""
-        await self._stop_mode()
-        if self.mode != "message":
-            self.mode, self.detail, self.pages = "idle", "", 1
+        async with self._mode_lock:
+            await self._stop_mode()
+            if self.mode != "message":
+                self.mode, self.detail, self.pages = "idle", "", 1
 
     async def _run_mode(
         self,
@@ -352,12 +358,25 @@ class SignController:
         """
         style = style.checked()
         dwell = max(MIN_DWELL, float(dwell))
-        await self._stop_mode()
-        if self.mode != "message":
-            self.mode, self.detail, self.pages = "idle", "", 1
-        pages = await make_pages()
-        await self._send(pages[0], style)
-        self.mode, self.detail, self.pages = mode, detail, len(pages)
+        async with self._mode_lock:
+            await self._stop_mode()
+            if self.mode != "message":
+                self.mode, self.detail, self.pages = "idle", "", 1
+            pages = await make_pages()
+            await self._send(pages[0], style)
+            self.mode, self.detail, self.pages = mode, detail, len(pages)
+            self._mode_task = asyncio.create_task(self._keep_fresh(mode, style, pages, make_pages, wait, dwell))
+
+    async def _keep_fresh(
+        self,
+        mode: str,
+        style: Style,
+        pages: list[str],
+        make_pages: Callable[[], Awaitable[list[str]]],
+        wait: Callable[[], float],
+        dwell: float,
+    ) -> None:
+        """Background task of a live mode: re-send pages as they change or turn."""
 
         async def loop() -> None:
             nonlocal pages
@@ -388,7 +407,7 @@ class SignController:
                     LOGGER.warning("%s update failed: %s", mode, self.error)
                     await asyncio.sleep(RETRY_DELAY)
 
-        self._mode_task = asyncio.create_task(loop())
+        await loop()
 
     @staticmethod
     def _until_next_minute() -> float:
@@ -504,7 +523,8 @@ class SignController:
         await self._run_mode("countdown", detail, style, make_pages, self._until_next_minute)
 
     async def close(self) -> None:
-        await self._stop_mode()
+        async with self._mode_lock:
+            await self._stop_mode()
         if self._idle_task:
             self._idle_task.cancel()
         async with self._lock:
