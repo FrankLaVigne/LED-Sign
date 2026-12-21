@@ -2,28 +2,75 @@
 
 Control a Bluetooth full-colour LED window sign from your own code. The sign is a 32" × 6" P5 RGB panel (144 × 24 pixels, CoolLEDUX family) that normally runs from the CoolLED1248 phone app. The plan is to push live content to it on a schedule: weather, stock quotes, images and graphics.
 
-> **Status:** a command-line app can put text, emoji and a clock on the sign. Scheduled content and a web control panel are still to come. See [NOTES.md](NOTES.md) for the research behind it.
+> **Status:** working. A web app, a command line and an MCP server can put messages, emoji, clocks, a stock ticker, weather and a countdown on the sign. See [NOTES.md](NOTES.md) for the research behind it.
 
-## Show a sentence on the sign
+## Requirements
 
-You need [uv](https://docs.astral.sh/uv/) and a computer with Bluetooth in range of the sign. Close the CoolLED1248 phone app first: the sign accepts one connection at a time and is invisible to everything else while the app is connected.
+- [uv](https://docs.astral.sh/uv/) and a computer with Bluetooth in range of the sign.
+- The CoolLED1248 phone app must be closed, or the phone's Bluetooth off. The sign accepts one connection at a time and is invisible to everything else while the app is connected.
+- Only the CoolLEDUX family of signs is supported.
+
+## Web app
 
 ```sh
-uv run sign "Hello world"            # show one sentence
-uv run sign                          # keep typing sentences, one per line
-uv run sign -c "#ff8800" "On sale"   # pick the text colour
-uv run sign "Line one\nLine two"     # two lines
-uv run sign "I ❤️ bacon 🐷"           # emoji are drawn in colour
-uv run sign --clock                  # time and date, updated every minute
-uv run sign --preview out.png "Hi"   # draw to a file instead of the sign
-uv run sign --scan                   # list the signs in range
+uv run sign-web
 ```
 
-Text that fits is shown still, on one or two lines, as large as possible. Longer text scrolls; `--scroll` and `--static` force one or the other. `uv run sign --help` lists every option.
+Then open <http://127.0.0.1:8000>. The page has a live preview of the sign and one tab per kind of content:
 
-Only the CoolLEDUX family is supported. Run the tests with `uv run pytest`.
+| Tab | What it shows |
+|---|---|
+| Message | Text and emoji, in any colour. Text that fits stays still on one or two lines; longer text scrolls left. |
+| Clock | The time and date, or a world clock that scrolls the time in the cities you list. |
+| Stocks | A scrolling ticker: price and the day's change in green or red. |
+| Weather | An icon, the temperature, and today's high and low, for one or more towns or postal codes. It can take turns with the clock. |
+| Countdown | The number of days left until a date. |
 
-## How it will work
+Everything except a plain message keeps itself up to date for as long as the web app is running. "Stop updating" freezes the sign on what it shows.
+
+By default only this computer can open the page. `uv run sign-web --host 0.0.0.0` lets other devices on your network use it, such as a phone. There is no password, so anyone on that network can then change the sign.
+
+Stock prices come from Yahoo Finance's unofficial chart endpoint and can be delayed. Weather and place lookups come from [Open-Meteo](https://open-meteo.com/). Neither needs an account or a key.
+
+## Command line
+
+```sh
+uv run sign "Hello world"                  # show one sentence
+uv run sign                                # keep typing sentences, one per line
+uv run sign -c "#ff8800" "On sale"         # pick the text colour
+uv run sign "Line one\nLine two"            # two lines
+uv run sign "I ❤️ bacon 🐷"                 # emoji are drawn in colour
+uv run sign "Now {red}half price{}"        # colour part of the text
+uv run sign --clock                        # time and date
+uv run sign --world-clock "UTC; DC; Tokyo" # times around the world
+uv run sign --stocks "AAPL, MSFT"          # stock ticker
+uv run sign --weather "Baltimore; 90210" --with-clock
+uv run sign --countdown 2027-01-01 --label "New Year"
+uv run sign --preview out.png "Hi"         # draw to a file instead of the sign
+uv run sign --scan                         # list the signs in range
+```
+
+The modes from `--clock` down to `--countdown` run until you press Ctrl-C. `uv run sign --help` lists every option. The command line connects to the sign itself, so stop it before starting the web app, and the other way round.
+
+## MCP server for AI agents
+
+`uv run sign-mcp` is an [MCP](https://modelcontextprotocol.io/) server with tools to show a message, the clock, a world clock, stocks, weather or a countdown, to stop updates, and to read the sign's status. It talks to the web app, so `uv run sign-web` has to be running. Set `LED_SIGN_URL` if the web app is not at `http://127.0.0.1:8000`.
+
+The repo's `.mcp.json` registers it for Claude Code when you work in this folder. For another client, point it at:
+
+```sh
+uv run --directory /path/to/LED-Sign sign-mcp
+```
+
+## Tests
+
+```sh
+uv run pytest
+```
+
+The tests never use Bluetooth or the network.
+
+## How it works
 
 ```
 data sources (weather, stocks, images)
@@ -39,13 +86,13 @@ Bluetooth LE bridge (Pi / ESP32 / USB adapter near the sign)
 ```
 
 - **Transport:** Bluetooth Low Energy, using the CoolLED protocol. It has been documented by the community, so there's no cloud API involved. So far the app talks to the sign directly from this computer's own Bluetooth.
-- **Rendering:** text, charts and icons are drawn as images on the host and then sent to the sign as pictures.
-- **Scheduling:** a small service rotates between screens and refreshes them every few minutes.
+- **Rendering:** text, emoji and icons are drawn as a picture on the host and then sent to the sign.
+- **Scheduling:** the web app keeps live content fresh and, when a mode has several pages, sends the next one every 15 seconds.
 
-## Planned content
-- Weather: current temperature, conditions and a 3-day outlook (from Open-Meteo)
-- Stock ticker: prices and the day's change, in colour
+## Still to come
+- A 3-day weather outlook
 - Images and simple animations
+- Brightness and on/off control
 
 ## Prior work this builds on
 - [UpDryTwist/coolledx-driver](https://github.com/UpDryTwist/coolledx-driver): Python driver for CoolLEDX signs (MIT)

@@ -1,17 +1,21 @@
 [project]
 name = "led-sign"
 version = "0.1.0"
-description = "Type a sentence and show it on a CoolLEDUX Bluetooth LED sign"
+description = "Show text, a clock, stocks and weather on a CoolLEDUX Bluetooth LED sign"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
+    "aiohttp>=3.10",
     "bleak>=1.1",
+    "mcp>=2",
     "pillow>=11",
 ]
 
 [project.scripts]
 sign = "led_sign.cli:main"
+sign-web = "led_sign.web:main"
+sign-mcp = "led_sign.mcp_server:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]

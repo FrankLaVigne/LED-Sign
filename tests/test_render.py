@@ -95,3 +95,52 @@ def test_emoji_are_drawn_in_colour_when_a_font_exists():
     colours = {colour for _, colour in rendered.image.getcolors(maxcolors=100000)}
     # A pig is pink: expect pixels that are much redder than they are green.
     assert any(r > 180 and r - g > 40 for r, g, b in colours)
+
+
+def test_colour_markers_split_and_reset():
+    white = (255, 255, 255)
+    assert render.split_colours("a {red}b{} c", white) == [
+        (white, "a "),
+        ((255, 0, 0), "b"),
+        (white, " c"),
+    ]
+    # Braces that are not a colour stay as text.
+    assert render.split_colours("{nope} x", white) == [(white, "{nope} x")]
+    assert render.strip_colours("{#00ff00}up{}") == "up"
+
+
+def test_colour_markers_change_the_drawn_colour():
+    rendered = render.render_text("A {#00ff00}B", W, H)
+    colours = {colour for _, colour in rendered.image.getcolors()}
+    assert colours == {(0, 0, 0), (255, 255, 255), (0, 255, 0)}
+
+
+def test_colour_carries_onto_a_wrapped_line():
+    assert render._carry_colours(["{red}one", "two{}", "three"]) == [
+        "{red}one",
+        "{red}two{}",
+        "three",
+    ]
+
+
+def test_only_markers_is_empty():
+    with pytest.raises(ValueError):
+        render.render_text("{red}{}", W, H)
+
+
+def test_icon_is_drawn_large_at_the_left():
+    if render._emoji_font() is None:
+        pytest.skip("no colour emoji font on this machine")
+    rendered = render.render_text("{icon:\u2600\ufe0f}Sunny\n72 degrees", W, H)
+    assert rendered.lines == ("Sunny", "72 degrees")
+    left = rendered.image.crop((0, 0, 24, H))
+    # The sun fills most of the sign's height at the left edge.
+    box = left.point(lambda v: 255 if v > 40 else 0).getbbox()
+    assert box is not None and box[3] - box[1] >= H - 6
+
+
+def test_icon_falls_back_inline_when_scrolling():
+    rendered = render.render_text("{icon:\u2600\ufe0f}Sunny", W, H, layout="scroll")
+    assert rendered.scroll
+    assert render.split_icon("{icon:X}rest") == ("X", "rest")
+    assert render.split_icon("no icon") == ("", "no icon")

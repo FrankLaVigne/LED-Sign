@@ -37,6 +37,13 @@ class SignError(Exception):
     pass
 
 
+class TransferRefused(SignError):
+    """The sign answered the start packet with a refusal.
+
+    Seen when the same program (same checksum) is sent a second time.
+    """
+
+
 def _describe(device: BLEDevice, adv) -> SignInfo | None:
     """Return a SignInfo if this advertisement looks like a CoolLED sign."""
     name = adv.local_name or device.name or ""
@@ -164,7 +171,7 @@ class Sign:
         if reply is None:
             raise SignError("The sign did not answer the start of the transfer.")
         if not start_accepted(reply):
-            raise SignError(f"The sign refused the transfer (reply {reply.hex()}).")
+            raise TransferRefused(f"The sign refused the transfer (reply {reply.hex()}).")
         for index, packet in enumerate(transfer.data):
             await self._write(packet)
             reply = await self._reply()

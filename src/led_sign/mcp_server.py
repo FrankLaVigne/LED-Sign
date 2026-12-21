@@ -1,0 +1,182 @@
+"""MCP server that lets an AI agent control the sign.
+
+It talks to the web app's HTTP API instead of to Bluetooth, because the sign
+accepts one connection and the web app holds it. Start the web app first
+(``uv run sign-web``), then run this over stdio (``uv run sign-mcp``).
+"""
+
+from __future__ import annotations
+
+import os
+
+import aiohttp
+from mcp.server.mcpserver import MCPServer
+
+DEFAULT_URL = "http://127.0.0.1:8000"
+TIMEOUT = aiohttp.ClientTimeout(total=60)
+
+server = MCPServer(
+    "led-sign",
+    instructions=(
+        "Controls a 144x24 pixel full-colour LED window sign. Text that fits is "
+        "shown still on one or two lines; longer text scrolls left. Emoji are "
+        "drawn in colour. In text, {red} or {#ff8800} changes the colour of what "
+        "follows and {} changes it back; \\n starts a new line. Colours are names "
+        "or #rrggbb. People nearby can see the sign, so only show what the user "
+        "asked for."
+    ),
+)
+
+
+def _base_url() -> str:
+    return os.environ.get("LED_SIGN_URL", DEFAULT_URL).rstrip("/")
+
+
+async def _call(method: str, path: str, body: dict | None = None) -> dict:
+    url = _base_url() + path
+    try:
+        async with aiohttp.ClientSession(timeout=TIMEOUT) as session:
+            async with session.request(method, url, json=body) as response:
+                data = await response.json(content_type=None)
+    except aiohttp.ClientConnectionError:
+        raise RuntimeError(
+            f"The sign's web app is not running at {_base_url()}. "
+            "Start it with: uv run sign-web"
+        ) from None
+    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        raise RuntimeError(f"The sign's web app did not answer properly: {err}") from None
+    if response.status >= 400:
+        raise RuntimeError(data.get("error") if isinstance(data, dict) else str(data))
+    return data
+
+
+def _style(color: str, background: str, layout: str = "auto", speed: int = 225) -> dict:
+    return {"color": color, "background": background, "layout": layout, "speed": speed}
+
+
+def _summary(status: dict) -> str:
+    mode = status.get("mode", "idle")
+    detail = status.get("detail")
+    parts = [f"Mode: {mode}" + (f" ({detail})" if detail else "")]
+    if status.get("text"):
+        moving = "scrolling" if status.get("scrolling") else "still"
+        parts.append(f"Showing ({moving}): {status['text']!r}")
+    if status.get("pages", 1) > 1:
+        parts.append(f"Taking turns between {status['pages']} pages")
+    sign = status.get("sign")
+    parts.append(
+        f"Sign: {sign['name']} {sign['width']}x{sign['height']}" if sign else "Sign: not found yet"
+    )
+    if status.get("error"):
+        parts.append(f"Last error: {status['error']}")
+    return "\n".join(parts)
+
+
+@server.tool()
+async def show_message(
+    text: str,
+    color: str = "white",
+    background: str = "black",
+    layout: str = "auto",
+    speed: int = 225,
+) -> str:
+    """Show text on the sign, replacing whatever it shows now.
+
+    layout is "auto" (still if it fits, otherwise scroll), "static" or
+    "scroll". speed is the scroll speed, 0 to 255; higher is faster.
+    """
+    body = {"text": text, **_style(color, background, layout, speed)}
+    return _summary(await _call("POST", "/api/message", body))
+
+
+@server.tool()
+async def show_clock(color: str = "white", background: str = "black") -> str:
+    """Show the time and date, kept up to date every minute."""
+    return _summary(await _call("POST", "/api/clock", _style(color, background)))
+
+
+@server.tool()
+async def show_stocks(
+    symbols: list[str], refresh_minutes: float = 5, speed: int = 225
+) -> str:
+    """Show a scrolling stock ticker: price and the day's change in green or red.
+
+    symbols are ticker symbols such as ["AAPL", "MSFT"]. Quotes are refreshed
+    every refresh_minutes (at least 1).
+    """
+    body = {
+        "symbols": symbols,
+        "refresh_minutes": refresh_minutes,
+        **_style("white", "black", "scroll", speed),
+    }
+    return _summary(await _call("POST", "/api/stocks", body))
+
+
+@server.tool()
+async def show_weather(
+    locations: list[str],
+    unit: str = "F",
+    with_clock: bool = False,
+    refresh_minutes: float = 15,
+) -> str:
+    """Show the current weather with an icon and today's high and low.
+
+    locations are towns or postal codes, such as ["Baltimore, Maryland",
+    "90210"]. Several places are shown in turn. unit is "F" or "C".
+    with_clock makes the weather take turns with the time and date.
+    """
+    body = {
+        "locations": locations,
+        "unit": unit,
+        "with_clock": with_clock,
+        "refresh_minutes": refresh_minutes,
+        **_style("white", "black"),
+    }
+    return _summary(await _call("POST", "/api/weather", body))
+
+
+@server.tool()
+async def show_world_clock(places: list[str], speed: int = 225) -> str:
+    """Scroll the current time in several places, updated every minute.
+
+    places are city names, postal codes or zone names such as
+    ["DC", "London", "Asia/Tokyo"].
+    """
+    body = {"places": places, **_style("white", "black", "scroll", speed)}
+    return _summary(await _call("POST", "/api/worldclock", body))
+
+
+@server.tool()
+async def show_countdown(
+    date: str, label: str = "", color: str = "white", background: str = "black"
+) -> str:
+    """Show how many days are left until a date, updated each day.
+
+    date is YYYY-MM-DD and must not be in the past. label names the event,
+    for example "Christmas".
+    """
+    body = {"date": date, "label": label, **_style(color, background)}
+    return _summary(await _call("POST", "/api/countdown", body))
+
+
+@server.tool()
+async def stop_updates() -> str:
+    """Stop the clock, world clock, ticker, weather or countdown from updating.
+
+    The sign keeps showing its last picture; this does not blank it.
+    """
+    return _summary(await _call("POST", "/api/stop", {}))
+
+
+@server.tool()
+async def get_status() -> str:
+    """Report what the sign is showing and whether it has been found."""
+    return _summary(await _call("GET", "/api/status"))
+
+
+def main() -> None:
+    server.run("stdio")
+
+
+if __name__ == "__main__":
+    main()

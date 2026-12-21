@@ -57,6 +57,13 @@ General method if we have to capture traffic ourselves: turn on the phone's Blue
 - Replies seen from the sign: `02 00` after the start packet, and `03 00 <index, 2 bytes> 00` after each data packet. A refusal has not been seen yet.
 - Sent successfully (all packets acknowledged): a static line, two lines, emoji, and a 1179-pixel-wide picture in scroll-left mode (7 data packets). Scrolling was confirmed by looking at the sign: the whole wide picture moves right to left.
 
+## More findings from building the web app (2026-12-20)
+- **The sign refuses a program it has already been sent.** Reply to the start packet is `02 01` instead of `02 00`. It remembers more than the last one: a program sent five transfers earlier was still refused. Changing any byte (so the CRC differs) gets it accepted. The app therefore makes every transfer unique: a still picture carries a counter in the speed byte, which static mode ignores, and a scrolling picture gets 0 to 31 extra blank columns. What the sign would do if we sent "play" after a refusal has not been tried, and neither has whether old programs pile up in its storage.
+- **A program with two content blocks does not simply alternate.** A two-picture program (`content_count` 2, `stay_time` 4) was acknowledged, but the sign did not flip between the two pictures as hoped (seen by eye; exactly what it did was not recorded). So modes with several pages send one picture at a time, every 15 seconds.
+- Killing a sender in the middle of a transfer did no lasting harm; the next start packet was handled normally.
+- Yahoo's chart endpoint (`query1.finance.yahoo.com/v8/finance/chart/SYMBOL?interval=1d&range=1d`) gives `regularMarketPrice` and `chartPreviousClose` without a key. Stooq's CSV endpoint no longer exists.
+- Open-Meteo's geocoder accepts postal codes as well as names, and returns the time zone, which the world clock uses.
+
 ## Hardware gap
 - This VM (Hyper-V) has **no Bluetooth adapter**: `/sys/class/bluetooth` doesn't exist.
 - Options:
@@ -70,4 +77,6 @@ General method if we have to capture traffic ourselves: turn on the phone's Blue
 3. ~~Scrolling~~ Confirmed by eye: a picture wider than the sign, sent with mode 2, scrolls left through the whole sentence. Speed: a higher number scrolls faster. By eye, 100 and 180 were too slow, 255 a little too fast, and 225 looked right, so 225 is the app's default.
 4. Brightness and on/off for UX (CoolLedDiy says commands `04` and `05`; not tried).
 5. Decide whether the Mac stays the Bluetooth bridge or a Pi/ESP32 near the sign takes over.
-6. Web control panel (like the lepro one), then scheduled content.
+6. ~~Web control panel~~ Done: `uv run sign-web`, with clock, world clock, stocks, weather and countdown, plus an MCP server.
+7. Find out whether the sign stores every program it is sent, since live modes send one a minute or more.
+8. A terminal interface was suggested; see whether it is still wanted now that the web app exists.

@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LED Sign</title>
+<style>
+  :root {
+    --bg: #101216; --panel: #191c22; --panel-2: #21252d; --line: #2e333d;
+    --text: #e8eaee; --muted: #8d95a3; --accent: #ffb020; --accent-ink: #1a1200;
+    --good: #3ddc84; --bad: #ff5d5d; --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 20px 16px 48px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: .02em; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px;
+    border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 13px;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.found { background: var(--good); }
+  .dot.missing { background: var(--bad); }
+
+  .sign {
+    background: #000; border: 6px solid #23262d; border-radius: 10px; padding: 8px;
+    box-shadow: 0 10px 30px rgba(0,0,0,.5), inset 0 0 0 1px #000;
+  }
+  .sign canvas { display: block; width: 100%; height: auto; image-rendering: pixelated; }
+  .caption { display: flex; justify-content: space-between; color: var(--muted); font-size: 13px; margin: 8px 2px 18px; min-height: 20px; }
+
+  .tabs { display: flex; gap: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px; }
+  .tabs { flex-wrap: wrap; }
+  .tabs button {
+    flex: 1; border: 0; background: transparent; color: var(--muted); padding: 9px 6px; white-space: nowrap;
+    border-radius: 9px; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  .tabs button[aria-selected="true"] { background: var(--panel-2); color: var(--text); }
+  .tabs button .live { display: none; width: 7px; height: 7px; border-radius: 50%; background: var(--good); margin-left: 6px; vertical-align: middle; }
+  .tabs button.running .live { display: inline-block; }
+
+  section.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-top: 12px; }
+  section[hidden] { display: none; }
+  label, .label { display: block; color: var(--muted); font-size: 13px; margin: 14px 0 6px; }
+  label:first-child, .label:first-child { margin-top: 0; }
+  textarea, input[type="text"], select {
+    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    border-radius: 9px; padding: 10px 12px; font: inherit;
+  }
+  textarea { resize: vertical; min-height: 64px; font-size: 17px; }
+  textarea:focus, input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .hint { color: var(--muted); font-size: 12.5px; margin-top: 6px; }
+  .hint code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; }
+
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .chip {
+    border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
+    border-radius: 999px; padding: 5px 11px; font: inherit; cursor: pointer; max-width: 100%;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .chip.emoji { padding: 3px 8px; font-size: 19px; }
+  .swatch { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--line); cursor: pointer; padding: 0; }
+  .swatch[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--text); }
+  input[type="color"] { width: 38px; height: 32px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); padding: 2px; cursor: pointer; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+  .seg button { border: 0; background: var(--bg); color: var(--muted); padding: 7px 14px; font: inherit; cursor: pointer; }
+  .seg button[aria-pressed="true"] { background: var(--panel-2); color: var(--text); }
+  input[type="range"] { flex: 1; min-width: 140px; accent-color: var(--accent); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+  @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+
+  .actions { display: flex; gap: 10px; align-items: center; margin-top: 18px; }
+  button.primary {
+    background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 9px;
+    padding: 10px 20px; font: inherit; font-weight: 700; cursor: pointer;
+  }
+  button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 9px; padding: 9px 16px; font: inherit; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: progress; }
+  .note { font-size: 13.5px; color: var(--muted); }
+  .note.error { color: var(--bad); }
+  .note.ok { color: var(--good); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>LED Sign</h1>
+    <span class="pill"><span class="dot" id="dot"></span><span id="signName">Looking for the sign…</span></span>
+  </header>
+
+  <div class="sign"><canvas id="led" width="1152" height="192" aria-label="Preview of the sign"></canvas></div>
+  <div class="caption"><span id="capLeft">Preview</span><span id="capRight"></span></div>
+
+  <div class="tabs" role="tablist">
+    <button role="tab" data-tab="message" aria-selected="true">Message<span class="live"></span></button>
+    <button role="tab" data-tab="clock" aria-selected="false">Clock<span class="live"></span></button>
+    <button role="tab" data-tab="stocks" aria-selected="false">Stocks<span class="live"></span></button>
+    <button role="tab" data-tab="weather" aria-selected="false">Weather<span class="live"></span></button>
+    <button role="tab" data-tab="countdown" aria-selected="false">Countdown<span class="live"></span></button>
+  </div>
+
+  <section class="card" id="tab-message">
+    <label for="text">Message</label>
+    <textarea id="text" maxlength="500" placeholder="Type a sentence…" autofocus></textarea>
+    <div class="hint">Enter sends, Shift+Enter starts a second line. <code>{red}word{}</code> colours part of the text.</div>
+    <div class="row" id="emojis" style="margin-top:10px"></div>
+
+    <div class="grid">
+      <div>
+        <div class="label">Text colour</div>
+        <div class="row" id="swatches"><input type="color" id="customColor" value="#ffffff" title="Custom colour"></div>
+      </div>
+      <div>
+        <div class="label">Movement</div>
+        <div class="seg" id="layout">
+          <button data-layout="auto" aria-pressed="true">Auto</button>
+          <button data-layout="static" aria-pressed="false">Still</button>
+          <button data-layout="scroll" aria-pressed="false">Scroll</button>
+        </div>
+      </div>
+    </div>
+    <label for="speed">Scroll speed</label>
+    <div class="row"><input type="range" id="speed" min="0" max="255" value="225"><span id="speedValue" class="note">225</span></div>
+
+    <div class="actions">
+      <button class="primary" id="send">Send to sign</button>
+      <span class="note" id="msgNote"></span>
+    </div>
+    <div class="label" id="recentLabel" hidden>Recent</div>
+    <div class="row" id="recent"></div>
+  </section>
+
+  <section class="card" id="tab-clock" hidden>
+    <p class="note" style="margin-top:0">Shows the time on the top line and the date below, and updates every minute while this app is running.</p>
+    <div class="actions">
+      <button class="primary" data-start="clock">Show the clock</button>
+      <span class="note" data-note="clock"></span>
+    </div>
+    <hr style="border:0;border-top:1px solid var(--line);margin:20px 0 16px">
+    <label for="cities">World clock cities</label>
+    <textarea id="cities" rows="3" style="font-size:15px" placeholder="UTC; DC; London; Tokyo" spellcheck="false"></textarea>
+    <div class="hint">Separate cities with semicolons or put one on each line. A postal code or a zone name such as <code>Europe/London</code> also works. The times scroll across the sign and update every minute.</div>
+    <div class="actions">
+      <button class="primary" data-start="worldclock">Show the world clock</button>
+      <span class="note" data-note="worldclock"></span>
+    </div>
+  </section>
+
+  <section class="card" id="tab-stocks" hidden>
+    <label for="symbols">Ticker symbols</label>
+    <input type="text" id="symbols" placeholder="AAPL, MSFT, NVDA" autocapitalize="characters" spellcheck="false">
+    <div class="hint">Separate symbols with commas or spaces. Prices come from Yahoo Finance and can be delayed.</div>
+    <label for="stockRefresh">Refresh</label>
+    <select id="stockRefresh">
+      <option value="1">Every minute</option>
+      <option value="5" selected>Every 5 minutes</option>
+      <option value="15">Every 15 minutes</option>
+      <option value="60">Every hour</option>
+    </select>
+    <div class="actions">
+      <button class="primary" data-start="stocks">Show the ticker</button>
+      <span class="note" data-note="stocks"></span>
+    </div>
+  </section>
+
+  <section class="card" id="tab-weather" hidden>
+    <label for="location">Places</label>
+    <textarea id="location" rows="2" style="font-size:15px" placeholder="Baltimore, Maryland; 90210; London" spellcheck="false"></textarea>
+    <div class="hint">A town or a postal code. Add a state or country after a comma to pick between places with the same name. For several places, separate them with semicolons or put one on each line; the sign shows them in turn. Weather comes from Open-Meteo.</div>
+    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:14px"><input type="checkbox" id="withClock" style="width:17px;height:17px;accent-color:var(--accent)"> Take turns with the time and date</label>
+    <div class="label">Temperature</div>
+    <div class="seg" id="unit">
+      <button data-unit="F" aria-pressed="true">°F</button>
+      <button data-unit="C" aria-pressed="false">°C</button>
+    </div>
+    <div class="actions">
+      <button class="primary" data-start="weather">Show the weather</button>
+      <span class="note" data-note="weather"></span>
+    </div>
+  </section>
+
+  <section class="card" id="tab-countdown" hidden>
+    <div class="grid">
+      <div>
+        <label for="countDate">Date</label>
+        <input type="date" id="countDate" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:9px;padding:9px 12px;font:inherit;color-scheme:dark">
+      </div>
+      <div>
+        <label for="countLabel">What is it?</label>
+        <input type="text" id="countLabel" maxlength="60" placeholder="Christmas 🎄">
+      </div>
+    </div>
+    <div class="hint">Shows the number of days left on the top line and the name below. It changes at midnight while this app is running.</div>
+    <div class="actions">
+      <button class="primary" data-start="countdown">Show the countdown</button>
+      <span class="note" data-note="countdown"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row" style="justify-content:space-between">
+      <div>
+        <div id="nowMode" style="font-weight:600">Nothing sent yet</div>
+        <div class="note" id="nowDetail"></div>
+      </div>
+      <button class="ghost" id="stop" hidden>Stop updating</button>
+    </div>
+    <div class="note error" id="statusError" style="margin-top:8px"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const COLORS = ["#ffffff", "#ff3030", "#ff8800", "#ffe000", "#00e040", "#00c8ff", "#3060ff", "#ff40c0"];
+const EMOJIS = ["🐶", "🐷", "❤️", "⭐", "🔥", "🎉", "☕", "🍕", "🎄", "👋", "✅", "⚠️"];
+const SAMPLE_TICKER = "AAPL 337.76 {#00ff00}▲2.75%{}    MSFT 512.10 {#ff0000}▼0.42%{}";
+const SAMPLE_WEATHER = "{icon:☀️}Baltimore 72°F\nClear {#ff8800}H75°{} {#55aaff}L58°{}";
+
+const state = { tab: "message", color: "#ffffff", layout: "auto", unit: "F", status: null };
+
+// ---- LED preview -----------------------------------------------------
+const canvas = $("led");
+const ctx = canvas.getContext("2d");
+let frame = null;      // {pixels, width, height, signWidth, signHeight, scroll, speed}
+let scrollStart = 0;
+let animation = 0;
+
+function drawFrame(now) {
+  const w = frame ? frame.signWidth : 144, h = frame ? frame.signHeight : 24;
+  const cell = Math.floor(Math.min(1152 / w, 8));
+  if (canvas.width !== w * cell || canvas.height !== h * cell) {
+    canvas.width = w * cell; canvas.height = h * cell;
+  }
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  let offset = 0;
+  if (frame && frame.scroll) {
+    const pxPerSecond = 12 + (frame.speed / 255) * 110;
+    const travel = frame.width + w;
+    offset = Math.floor(((now - scrollStart) / 1000 * pxPerSecond) % travel) - w;
+  }
+  const r = cell * 0.42;
+  for (let x = 0; x < w; x++) {
+    const sx = frame ? x + offset : -1;
+    for (let y = 0; y < h; y++) {
+      let color = "#15171b";
+      if (frame && sx >= 0 && sx < frame.width && y < frame.height) {
+        const i = (y * frame.width + sx) * 4;
+        const p = frame.pixels;
+        if (p[i] + p[i + 1] + p[i + 2] > 24) color = `rgb(${p[i]},${p[i + 1]},${p[i + 2]})`;
+      }
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(x * cell + cell / 2, y * cell + cell / 2, r, 0, 6.2832);
+      ctx.fill();
+    }
+  }
+  animation = frame && frame.scroll ? requestAnimationFrame(drawFrame) : 0;
+}
+
+function showFrame(next) {
+  cancelAnimationFrame(animation);
+  frame = next;
+  scrollStart = performance.now();
+  drawFrame(scrollStart);
+}
+
+let previewTimer = 0, previewSeq = 0;
+function schedulePreview() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(updatePreview, 180);
+}
+
+function previewRequest() {
+  const s = state.status;
+  const base = { color: state.color, layout: state.layout, speed: $("speed").value };
+  if (state.tab === "message") {
+    return { label: "Preview", params: { ...base, text: $("text").value } };
+  }
+  const plain = { color: "#ffffff", layout: "auto", speed: 225 };
+  if (state.tab === "clock") {
+    if (s && s.mode === "worldclock" && s.text) return { label: "On the sign now", params: { ...plain, layout: "scroll", text: s.text } };
+    return { label: "Clock", params: { ...plain, layout: "static", clock: 1 } };
+  }
+  if (state.tab === "countdown") {
+    const day = $("countDate").value;
+    if (!day) return { label: "Pick a date", params: { ...plain, text: "" } };
+    return { label: "Preview", params: { ...plain, countdown: day, label: $("countLabel").value } };
+  }
+  const live = s && s.mode === state.tab && s.text;
+  if (state.tab === "stocks") {
+    return { label: live ? "On the sign now" : "Example", params: { ...plain, layout: "scroll", text: live ? s.text : SAMPLE_TICKER } };
+  }
+  return { label: live ? "On the sign now" : "Example", params: { ...plain, text: live ? s.text : SAMPLE_WEATHER } };
+}
+
+async function updatePreview() {
+  const seq = ++previewSeq;
+  const { label, params } = previewRequest();
+  $("capLeft").textContent = label;
+  if (!String(params.text ?? "x").trim() && !params.clock && !params.countdown) {
+    $("capRight").textContent = ""; showFrame(null); return;
+  }
+  try {
+    const res = await fetch("/api/preview?" + new URLSearchParams(params));
+    const data = await res.json();
+    if (seq !== previewSeq) return;
+    if (!res.ok) { $("capRight").textContent = data.error || "Cannot preview"; showFrame(null); return; }
+    const img = new Image();
+    img.onload = () => {
+      if (seq !== previewSeq) return;
+      const off = document.createElement("canvas");
+      off.width = data.width; off.height = data.height;
+      const octx = off.getContext("2d");
+      octx.drawImage(img, 0, 0);
+      showFrame({
+        pixels: octx.getImageData(0, 0, data.width, data.height).data,
+        width: data.width, height: data.height,
+        signWidth: data.sign_width, signHeight: data.sign_height,
+        scroll: data.scroll, speed: Number(params.speed),
+      });
+      $("capRight").textContent = data.scroll ? "Scrolls left" : "Stays still";
+    };
+    img.src = data.image;
+  } catch (err) {
+    if (seq === previewSeq) $("capRight").textContent = "Cannot reach the app";
+  }
+}
+
+// ---- requests ----------------------------------------------------------
+async function post(path, body) {
+  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `The app answered ${res.status}`);
+  applyStatus(data);
+  return data;
+}
+
+async function run(button, note, work, done) {
+  const label = button.textContent;
+  button.disabled = true; button.textContent = "Sending…";
+  note.className = "note"; note.textContent = "";
+  try {
+    await work();
+    note.className = "note ok"; note.textContent = done;
+  } catch (err) {
+    note.className = "note error"; note.textContent = err.message;
+  } finally {
+    button.disabled = false; button.textContent = label;
+  }
+}
+
+const MODE_NAMES = { idle: "Not updating", message: "Showing a message", clock: "Showing the clock", worldclock: "Showing the world clock", stocks: "Showing the stock ticker", weather: "Showing the weather", countdown: "Showing a countdown" };
+
+function applyStatus(s) {
+  const changed = !state.status || state.status.text !== s.text || state.status.mode !== s.mode
+    || Boolean(state.status.sign) !== Boolean(s.sign);
+  state.status = s;
+  $("dot").className = "dot " + (s.sign ? "found" : s.error ? "missing" : "");
+  $("signName").textContent = s.sign ? `${s.sign.name} · ${s.sign.width}×${s.sign.height}` : (s.error ? "Sign not found" : "Looking for the sign…");
+  const sent = s.sent_at ? new Date(s.sent_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+  $("nowMode").textContent = s.sent_at || s.mode !== "idle" ? MODE_NAMES[s.mode] || s.mode : "Nothing sent yet";
+  $("nowDetail").textContent = [s.detail, s.pages > 1 && `${s.pages} pages in turn`, sent && `last sent ${sent}`].filter(Boolean).join(" · ");
+  $("statusError").textContent = s.error || "";
+  $("stop").hidden = !["clock", "worldclock", "stocks", "weather", "countdown"].includes(s.mode);
+  document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("running", b.dataset.tab === (s.mode === "worldclock" ? "clock" : s.mode) && s.mode !== "message"));
+  if (changed && state.tab !== "message") schedulePreview();
+}
+
+async function pollStatus() {
+  try {
+    const res = await fetch("/api/status");
+    if (res.ok) applyStatus(await res.json());
+  } catch (err) { /* the app is not reachable; keep the last status */ }
+}
+
+// ---- message tab -------------------------------------------------------
+function selectColor(color) {
+  state.color = color;
+  document.querySelectorAll(".swatch").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.color === color)));
+  $("customColor").value = color;
+  schedulePreview();
+}
+
+COLORS.forEach((color) => {
+  const b = document.createElement("button");
+  b.className = "swatch"; b.dataset.color = color; b.style.background = color;
+  b.title = color; b.setAttribute("aria-label", "Colour " + color);
+  b.setAttribute("aria-pressed", String(color === state.color));
+  b.onclick = () => selectColor(color);
+  $("swatches").insertBefore(b, $("customColor"));
+});
+$("customColor").oninput = (e) => selectColor(e.target.value);
+
+EMOJIS.forEach((emoji) => {
+  const b = document.createElement("button");
+  b.className = "chip emoji"; b.textContent = emoji; b.setAttribute("aria-label", "Add " + emoji);
+  b.onclick = () => {
+    const t = $("text");
+    const at = t.selectionStart ?? t.value.length;
+    t.value = t.value.slice(0, at) + emoji + t.value.slice(t.selectionEnd ?? at);
+    t.focus(); t.selectionStart = t.selectionEnd = at + emoji.length;
+    schedulePreview();
+  };
+  $("emojis").appendChild(b);
+});
+
+function bindSegment(id, key, attr) {
+  $(id).querySelectorAll("button").forEach((b) => {
+    b.onclick = () => {
+      state[key] = b.dataset[attr];
+      $(id).querySelectorAll("button").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+      schedulePreview();
+    };
+  });
+}
+bindSegment("layout", "layout", "layout");
+bindSegment("unit", "unit", "unit");
+
+$("speed").oninput = () => { $("speedValue").textContent = $("speed").value; if (frame) frame.speed = Number($("speed").value); };
+$("text").oninput = schedulePreview;
+$("text").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("send").click(); } };
+
+function loadRecent() { try { return JSON.parse(localStorage.getItem("recent") || "[]"); } catch { return []; } }
+function drawRecent() {
+  const items = loadRecent();
+  $("recent").replaceChildren();
+  $("recentLabel").hidden = items.length === 0;
+  items.forEach((item) => {
+    const b = document.createElement("button");
+    b.className = "chip"; b.textContent = item.text.replace(/\n/g, " ⏎ "); b.title = item.text;
+    b.onclick = () => { $("text").value = item.text; selectColor(item.color || "#ffffff"); $("text").focus(); };
+    $("recent").appendChild(b);
+  });
+}
+function remember(text, color) {
+  const items = loadRecent().filter((item) => item.text !== text);
+  items.unshift({ text, color });
+  try { localStorage.setItem("recent", JSON.stringify(items.slice(0, 8))); } catch { /* storage is full or off */ }
+  drawRecent();
+}
+
+$("send").onclick = () => {
+  const text = $("text").value;
+  if (!text.trim()) { $("msgNote").className = "note error"; $("msgNote").textContent = "Type something first."; return; }
+  run($("send"), $("msgNote"), async () => {
+    await post("/api/message", { text, color: state.color, layout: state.layout, speed: Number($("speed").value) });
+    remember(text, state.color);
+  }, "Sent.");
+};
+
+// ---- clock, stocks, weather ---------------------------------------------
+const STARTERS = {
+  clock: () => post("/api/clock", {}),
+  worldclock: () => post("/api/worldclock", { places: $("cities").value }),
+  stocks: () => post("/api/stocks", { symbols: $("symbols").value, refresh_minutes: Number($("stockRefresh").value) }),
+  weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked }),
+  countdown: () => post("/api/countdown", { date: $("countDate").value, label: $("countLabel").value }),
+};
+$("countDate").oninput = schedulePreview;
+$("countLabel").oninput = schedulePreview;
+document.querySelectorAll("[data-start]").forEach((button) => {
+  const kind = button.dataset.start;
+  const note = document.querySelector(`[data-note="${kind}"]`);
+  button.onclick = () => run(button, note, async () => {
+    await STARTERS[kind]();
+    try {
+      localStorage.setItem("symbols", $("symbols").value); localStorage.setItem("location", $("location").value);
+      localStorage.setItem("cities", $("cities").value); localStorage.setItem("withClock", $("withClock").checked ? "1" : "");
+      localStorage.setItem("countDate", $("countDate").value); localStorage.setItem("countLabel", $("countLabel").value);
+    } catch { /* ignore */ }
+  }, "On the sign.");
+});
+$("stop").onclick = () => post("/api/stop", {}).catch((err) => { $("statusError").textContent = err.message; });
+
+// ---- tabs ----------------------------------------------------------------
+document.querySelectorAll(".tabs button").forEach((button) => {
+  button.onclick = () => {
+    state.tab = button.dataset.tab;
+    document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
+    ["message", "clock", "stocks", "weather", "countdown"].forEach((name) => { $("tab-" + name).hidden = name !== state.tab; });
+    schedulePreview();
+  };
+});
+
+try {
+  $("symbols").value = localStorage.getItem("symbols") || "";
+  $("location").value = localStorage.getItem("location") || "";
+  $("countDate").value = localStorage.getItem("countDate") || "";
+  $("cities").value = localStorage.getItem("cities") || "UTC; DC; London; Frankfurt am Main; San Francisco; Tokyo; Tel Aviv";
+  $("withClock").checked = Boolean(localStorage.getItem("withClock"));
+  $("countLabel").value = localStorage.getItem("countLabel") || "";
+} catch { /* ignore */ }
+drawRecent();
+showFrame(null);
+pollStatus();
+setInterval(pollStatus, 3000);
+setInterval(() => { if (state.tab === "clock") schedulePreview(); }, 20000);
+</script>
+</body>
+</html>

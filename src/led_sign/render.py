@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -151,6 +152,90 @@ def _emoji_glyph(emoji: str) -> Image.Image | None:
     return canvas.crop(box) if box else None
 
 
+# "{icon:X}" at the start of the text draws the emoji X large, at the left.
+_ICON = re.compile(r"^\{icon:([^{}]+)\}\s*")
+ICON_GAP = 3
+
+
+def split_icon(text: str) -> tuple[str, str]:
+    """Split a leading "{icon:X}" off the text. Return (icon, rest)."""
+    match = _ICON.match(text)
+    if not match:
+        return "", text
+    return match.group(1), text[match.end() :]
+
+
+def _icon_image(icon: str, height: int) -> Image.Image | None:
+    """The emoji as a picture that is at most ``height`` pixels tall."""
+    glyph = _emoji_glyph(icon)
+    if glyph is None:
+        return None
+    scale = height / max(glyph.size)
+    return glyph.resize(
+        (max(1, round(glyph.width * scale)), max(1, round(glyph.height * scale))),
+        Image.LANCZOS,
+    )
+
+
+# "{red}" or "{#ff8800}" switches the text colour; "{}" switches it back.
+_MARKER = re.compile(r"\{([^{}\s]*)\}")
+
+
+def _marker_colour(name: str) -> tuple[int, int, int] | None:
+    try:
+        return ImageColor.getrgb(name)[:3]
+    except ValueError:
+        return None
+
+
+def split_colours(
+    line: str, default: tuple[int, int, int]
+) -> list[tuple[tuple[int, int, int], str]]:
+    """Split a line at its colour markers into (colour, text) spans.
+
+    Braces that do not name a colour are kept as ordinary text.
+    """
+    spans: list[tuple[tuple[int, int, int], str]] = []
+    colour = default
+    text = ""
+    last = 0
+    for match in _MARKER.finditer(line):
+        name = match.group(1)
+        new = default if name == "" else _marker_colour(name)
+        if new is None:
+            continue
+        text += line[last : match.start()]
+        last = match.end()
+        if text:
+            spans.append((colour, text))
+            text = ""
+        colour = new
+    text += line[last:]
+    if text:
+        spans.append((colour, text))
+    return spans
+
+
+def strip_colours(line: str) -> str:
+    """Remove colour markers, keeping the text."""
+    return "".join(text for _, text in split_colours(line, (0, 0, 0)))
+
+
+def _carry_colours(lines: list[str]) -> list[str]:
+    """Make a colour that is still active at a line's end start the next line."""
+    carried: list[str] = []
+    active = ""
+    for line in lines:
+        carried.append(active + line if active else line)
+        for match in _MARKER.finditer(line):
+            name = match.group(1)
+            if name == "":
+                active = ""
+            elif _marker_colour(name) is not None:
+                active = match.group(0)
+    return carried
+
+
 @lru_cache(maxsize=64)
 def _load_font(font_path: str | None, size: int) -> ImageFont.ImageFont:
     if font_path:
@@ -172,32 +257,37 @@ def _line_image(
     probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     probe.fontmode = "1"  # no anti-aliasing: every LED is fully on or off
 
-    placed: list[tuple[int, bool, str | Image.Image]] = []
+    # Each entry is (x, emoji picture or None, text, text colour).
+    placed: list[tuple[int, Image.Image | None, str, tuple[int, int, int]]] = []
     x = 2
-    for is_emoji, run in split_emoji(line):
-        glyph = _emoji_glyph(run) if is_emoji else None
-        if glyph is not None:
-            scale = emoji_side / max(glyph.size)
-            small = glyph.resize(
-                (max(1, round(glyph.width * scale)), max(1, round(glyph.height * scale))),
-                Image.LANCZOS,
-            )
-            placed.append((x, True, small))
-            x += small.width + 1
-        else:
-            placed.append((x, False, run))
-            x += round(probe.textlength(run, font=font)) + 1
+    for colour, span in split_colours(line, color):
+        for is_emoji, run in split_emoji(span):
+            glyph = _emoji_glyph(run) if is_emoji else None
+            if glyph is not None:
+                scale = emoji_side / max(glyph.size)
+                small = glyph.resize(
+                    (
+                        max(1, round(glyph.width * scale)),
+                        max(1, round(glyph.height * scale)),
+                    ),
+                    Image.LANCZOS,
+                )
+                placed.append((x + 1, small, run, colour))
+                x += small.width + 2
+            else:
+                placed.append((x, None, run, colour))
+                x += round(probe.textlength(run, font=font))
 
     canvas = Image.new("RGBA", (x + 4, size * 3), (0, 0, 0, 0))
     draw = ImageDraw.Draw(canvas)
     draw.fontmode = "1"
-    for at, is_emoji, item in placed:
-        if is_emoji:
+    for at, picture, run, colour in placed:
+        if picture is not None:
             # Sit the emoji slightly below the baseline, like a letter with a tail.
-            top = baseline + round(emoji_side * 0.12) - item.height
-            canvas.alpha_composite(item, (at, top))
+            top = baseline + round(emoji_side * 0.12) - picture.height
+            canvas.alpha_composite(picture, (at, top))
         else:
-            draw.text((at, baseline), item, font=font, fill=(*color, 255), anchor="ls")
+            draw.text((at, baseline), run, font=font, fill=(*colour, 255), anchor="ls")
     box = canvas.getbbox()
     if box is None:
         return Image.new("RGBA", (1, 1), (0, 0, 0, 0))
@@ -225,7 +315,7 @@ def _wrap(
             return None
     if current:
         lines.append(current)
-    return lines
+    return _carry_colours(lines)
 
 
 def _band(height: int, line_count: int) -> int:
@@ -319,21 +409,55 @@ def render_text(
     scrolls it otherwise. ``static`` never scrolls and raises
     :class:`TextDoesNotFit` instead. ``scroll`` always scrolls.
 
+    ``{red}`` or ``{#ff8800}`` in the text changes the colour of what follows,
+    and ``{}`` changes it back.
+
     Line breaks in the text are kept when the text is shown still. Scrolling
     text is always a single line.
     """
     if layout not in LAYOUTS:
         raise ValueError(f"layout must be one of {LAYOUTS}")
+    icon, text = split_icon(text.lstrip())
     given = [" ".join(line.split()) for line in text.splitlines()]
     given = [line for line in given if line]
     text = " ".join(given)
-    if not text:
+    if not strip_colours(text).strip() and not icon:
         raise ValueError("There is no text to show.")
+    given = _carry_colours(given)
     fill = ImageColor.getrgb(color)[:3]
     back = ImageColor.getrgb(background)[:3]
     if font_path is None:
         font_path = default_font_path()
 
+    if icon:
+        picture = _icon_image(icon, height - 2)
+        if picture is not None and layout != "scroll":
+            # The icon takes the left edge; the text gets what is left.
+            room = width - picture.width - ICON_GAP - 1
+            fit = (
+                _fit_given_lines(given, font_path, fill, room, height)
+                if len(given) > 1
+                else max(
+                    (
+                        option
+                        for count in (1, 2)
+                        if (option := _fit_lines(text, font_path, fill, room, height, count))
+                    ),
+                    key=lambda option: (option[0], -len(option[1])),
+                    default=None,
+                )
+            ) if given else (MIN_FONT_SIZE, [])
+            if fit:
+                size, lines = fit
+                image = Image.new("RGBA", (width, height), (*back, 255))
+                image.alpha_composite(picture, (1, (height - picture.height) // 2))
+                if lines:
+                    words = _draw_static(lines, font_path, size, room, height, fill, back)
+                    image.paste(words, (picture.width + ICON_GAP + 1, 0))
+                return Rendered(image.convert("RGB"), False, size, tuple(lines))
+        # No room, no emoji font, or scrolling: put the icon in line instead.
+        text = f"{icon} {text}".strip()
+        given = [f"{icon} {given[0]}", *given[1:]] if given else [icon]
     if layout != "scroll":
         if len(given) > 1:
             fit = _fit_given_lines(given, font_path, fill, width, height)

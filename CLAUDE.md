@@ -9,28 +9,42 @@ The project uses uv; there is no separate build or lint step.
 ```sh
 uv run pytest                                  # all tests
 uv run pytest tests/test_protocol.py::test_reply_checks   # one test
-uv run sign "Hello world"                      # send text to the sign
+uv run sign-web                                # web app at http://127.0.0.1:8000
+uv run sign "Hello world"                      # send text from the command line
 uv run sign --preview out.png "Hello world"    # render to a file, no sign needed
 uv run sign --debug "Hi"                       # log every packet sent and received
 uv run sign --scan                             # list signs in range
+uv run sign-mcp                                # MCP server (needs sign-web running)
 ```
 
-Anything that talks to the sign needs it powered on, in range, and not connected to the CoolLED1248 phone app. Tests never touch Bluetooth.
+Anything that talks to the sign needs it powered on, in range, and not connected to the CoolLED1248 phone app. Only one process can hold the sign, so do not run `sign` while `sign-web` is running. Tests never touch Bluetooth or the network; `tests/fakes.py` stands in for the sign.
+
+`index.html` is read from disk on each request, so page edits show on reload. Python changes need `sign-web` restarted.
 
 ## Project state
 
-A command-line app (`sign`) shows text, emoji and a clock on the sign. The sign is a sasecgo P5-001 (32" × 6", P5 full-colour RGB), which is a **CoolLEDUX** device, 144×24 pixels, firmware 50. The longer-term goal is scheduled content (weather from Open-Meteo, a stock ticker, images) and a web control panel. `NOTES.md` is the research log; `README.md` is the public overview.
+The sign is a sasecgo P5-001 (32" × 6", P5 full-colour RGB), which is a **CoolLEDUX** device, 144×24 pixels, firmware 50. A web app, a command line and an MCP server show messages, emoji, a clock, a world clock, a stock ticker, weather and a countdown. `NOTES.md` is the research log; `README.md` is the public overview.
 
 ## Architecture
 
-`src/led_sign` is split so that a future web app or scheduler can reuse everything except the command line:
+Everything is in `src/led_sign`. The layers, bottom up:
 
-- `render.py`: text → a PIL image sized for the sign, and image → RGB444 bytes. It decides the layout (one line, two lines, or a wide picture to scroll) and draws emoji from the system colour-emoji font. No Bluetooth.
 - `protocol.py` and `lzss.py`: pure bytes. They build the frames for a CoolLEDUX picture transfer (start packet, LZSS-compressed data packets, play) and check the sign's replies.
 - `ble.py`: the only module that imports bleak. It finds the sign, reads its size from the advertisement, and sends a `Transfer` while waiting for each acknowledgement.
-- `cli.py`: argument parsing and the interactive and clock loops.
+- `render.py`: text → a PIL image sized for the sign, and image → RGB444 bytes. It picks the layout (one line, two lines, or a wide picture to scroll), draws emoji from the system colour-emoji font, and understands the text markup below. No Bluetooth.
+- `sources.py`: fetches stock quotes (Yahoo) and weather and places (Open-Meteo), and turns them into marked-up text.
+- `controller.py`: `SignController` owns the Bluetooth connection and the current mode. Every front end goes through it. A live mode is a function that returns a list of pages; the controller re-sends when the text changes and, with several pages, sends the next one every 15 seconds. It disconnects after 25 idle seconds so the phone app can get in.
+- Front ends: `cli.py` (uses a controller directly), `web.py` (aiohttp, serves `static/index.html` and a JSON API under `/api/`), and `mcp_server.py` (a thin HTTP client of the web app, because the web app holds the one connection).
 
 The sign is sent pictures, never text commands: text is always rendered on the host first.
+
+Text markup, handled in `render.py` and usable from every front end:
+
+- `{red}` or `{#ff8800}` changes the colour of what follows; `{}` changes it back.
+- `{icon:☀️}` at the very start draws that emoji large at the left edge.
+- `\n` (or a real newline) starts a second line.
+
+To add a kind of live content: write the fetcher and text builder in `sources.py`, add a `start_*` method to `SignController` that calls `_run_mode`, then expose it in `web.py`, `static/index.html`, `mcp_server.py` and `cli.py`.
 
 ## Protocol facts that constrain any code
 
@@ -39,6 +53,8 @@ The sign is sent pictures, never text commands: text is always rendered on the h
 - Frames start with `0x01` and end with `0x03`; bytes `0x01` to `0x03` inside a frame are sent as `0x02` followed by the byte XOR `0x04`.
 - The sign accepts **one connection at a time**. The CoolLED1248 phone app must be closed before anything else can connect.
 - Commands differ by device family (CoolLEDX, CoolLEDM, CoolLEDU, CoolLEDUX, CoolLEDUD). This sign is CoolLEDUX, and that is the only family the code supports. UX uses a compressed "program" format with its own CRC-32 variant (not zlib's); the details are in `protocol.py` and in the "First contact" section of `NOTES.md`.
+- The sign refuses a program it has been sent before (start reply `02 01`). `controller.build_transfer` makes each transfer unique with a counter; keep that when changing how transfers are built.
+- A program with several content blocks is accepted but does not alternate between them, so pages are sent one at a time.
 - What the sign displays can only be checked by looking at it. An acknowledged transfer proves the sign accepted the data, not that it looks right.
 
 ## Prior work to build on rather than re-derive

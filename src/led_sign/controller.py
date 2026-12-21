@@ -1,0 +1,513 @@
+"""One place that owns the sign: what it shows and the Bluetooth connection.
+
+The web app and the command line both drive a :class:`SignController`. It
+keeps a single connection (the sign accepts only one), sends one picture at
+a time, and runs at most one background mode: the clock, the stock ticker or
+the weather.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timezone
+from typing import Awaitable, Callable
+
+import aiohttp
+from bleak.exc import BleakError
+from PIL import Image, ImageColor
+
+from . import ble, protocol, render, sources
+
+LOGGER = logging.getLogger(__name__)
+
+DEFAULT_SPEED = 225
+DEFAULT_SIZE = (144, 24)
+# Time on the first line, date on the second, for example "7:05 PM" and
+# "Sun Dec 20". {hour} and {day} are filled in without a leading zero.
+DEFAULT_CLOCK_FORMAT = "{hour}:%M %p\\n%a %b {day}"
+MAX_TEXT_LENGTH = 500
+
+IDLE_DISCONNECT = 25.0  # seconds; frees the sign for the phone app
+DEFAULT_DWELL = 15.0  # seconds each page stays up when a mode has several
+MIN_DWELL = 5.0
+# The sign refuses a program it has been sent before, so each transfer is made
+# unique. This many different versions of one picture are tried.
+SEND_ATTEMPTS = 4
+RETRY_DELAY = 30.0
+MIN_REFRESH = 60.0
+DEFAULT_STOCK_REFRESH = 300.0
+DEFAULT_WEATHER_REFRESH = 900.0
+
+MODES = ("idle", "message", "clock", "worldclock", "stocks", "weather", "countdown")
+MAX_LABEL_LENGTH = 60
+
+SEND_ERRORS = (ble.SignError, ble.SignNotFound, BleakError, TimeoutError, OSError)
+
+
+@dataclass(frozen=True)
+class Style:
+    """How text is drawn and moved."""
+
+    color: str = "white"
+    background: str = "black"
+    layout: str = "auto"
+    speed: int = DEFAULT_SPEED
+    font_path: str | None = None
+
+    def checked(self) -> Style:
+        """Return self, or raise ValueError naming what is wrong."""
+        for value in (self.color, self.background):
+            try:
+                ImageColor.getrgb(value)
+            except (ValueError, AttributeError, TypeError):
+                raise ValueError(f"Unknown colour: {value}") from None
+        if self.layout not in render.LAYOUTS:
+            raise ValueError(f"The layout must be one of {', '.join(render.LAYOUTS)}.")
+        if isinstance(self.speed, bool) or not isinstance(self.speed, int):
+            raise ValueError("The speed must be a whole number.")
+        if not 0 <= self.speed <= 255:
+            raise ValueError("The speed must be between 0 and 255.")
+        return self
+
+
+def with_line_breaks(text: str) -> str:
+    """Turn the two characters backslash-n into a real line break."""
+    return text.replace("\\n", "\n")
+
+
+def clock_text(fmt: str, now: datetime) -> str:
+    filled = fmt.replace("{hour}", str(now.hour % 12 or 12)).replace("{day}", str(now.day))
+    return now.strftime(with_line_breaks(filled))
+
+
+def countdown_text(target: date, label: str, today: date) -> str:
+    """For example "12 days until" over "Christmas"."""
+    label = " ".join(label.split())
+    days = (target - today).days
+    if days > 1:
+        first = f"{days:,} days until"
+    elif days == 1:
+        first = "1 day until"
+    elif days == 0:
+        return f"Today:\n{label}" if label else "Today!"
+    else:
+        ago = f"{-days:,} day{'s' if days != -1 else ''} since"
+        return f"{ago}\n{label}" if label else f"{-days:,} day{'s' if days != -1 else ''} ago"
+    return f"{first}\n{label}" if label else first.removesuffix(" until") + " to go"
+
+
+def parse_date(value: str) -> date:
+    try:
+        return date.fromisoformat(str(value).strip())
+    except ValueError:
+        raise ValueError("Give the date as YYYY-MM-DD.") from None
+
+
+def build_transfer(
+    rendered: render.Rendered, info: protocol.SignInfo, speed: int, nonce: int = 0
+) -> protocol.Transfer:
+    """Build the packets for one picture.
+
+    ``nonce`` changes bytes the sign does not act on, so that the same
+    picture can be sent again: the sign refuses a program whose checksum it
+    has seen before. A still picture carries it in the unused speed byte. A
+    scrolling one gets a few extra blank columns at its end.
+    """
+    image = rendered.image
+    if rendered.scroll:
+        extra = nonce % 32
+        if extra:
+            wider = Image.new("RGB", (image.width + extra, image.height), image.getpixel((0, 0)))
+            wider.paste(image, (0, 0))
+            image = wider
+        return protocol.picture_transfer(
+            render.to_rgb444(image),
+            info.width,
+            info.height,
+            mode=protocol.MODE_SCROLL_LEFT,
+            speed=speed,
+        )
+    return protocol.picture_transfer(
+        render.to_rgb444(image),
+        info.width,
+        info.height,
+        mode=protocol.MODE_STATIC,
+        speed=nonce % 256,
+    )
+
+
+class SignController:
+    def __init__(
+        self,
+        address: str | None = None,
+        *,
+        find_sign: Callable[..., Awaitable] = ble.find_sign,
+        make_sign: Callable[..., ble.Sign] = ble.Sign,
+        idle_disconnect: float = IDLE_DISCONNECT,
+    ) -> None:
+        self._address = address
+        self._find_sign = find_sign
+        self._make_sign = make_sign
+        self._idle_disconnect = idle_disconnect
+        self._lock = asyncio.Lock()
+        self._device = None
+        self._sign: ble.Sign | None = None
+        self._idle_task: asyncio.Task | None = None
+        self._mode_task: asyncio.Task | None = None
+        self._session: aiohttp.ClientSession | None = None
+        self._nonce = random.randrange(256)
+
+        self.info: protocol.SignInfo | None = None
+        self.mode = "idle"
+        self.detail = ""  # what the mode is showing, e.g. the ticker symbols
+        self.text = ""  # the text last sent, with colour markers
+        self.pages = 1  # how many pictures the mode is flipping between
+        self.style = Style()
+        self.scrolling = False
+        self.error = ""
+        self.sent_at: datetime | None = None
+
+    # --- status and preview ---------------------------------------------
+
+    @property
+    def size(self) -> tuple[int, int]:
+        return (self.info.width, self.info.height) if self.info else DEFAULT_SIZE
+
+    def status(self) -> dict:
+        return {
+            "sign": (
+                {
+                    "name": self.info.name,
+                    "width": self.info.width,
+                    "height": self.info.height,
+                    "firmware": self.info.firmware,
+                }
+                if self.info
+                else None
+            ),
+            "connected": bool(self._sign and self._sign.is_connected),
+            "mode": self.mode,
+            "detail": self.detail,
+            "text": self.text,
+            "pages": self.pages,
+            "style": {
+                "color": self.style.color,
+                "background": self.style.background,
+                "layout": self.style.layout,
+                "speed": self.style.speed,
+            },
+            "scrolling": self.scrolling,
+            "error": self.error,
+            "sent_at": self.sent_at.isoformat(timespec="seconds") if self.sent_at else None,
+        }
+
+    def preview(self, text: str, style: Style) -> render.Rendered:
+        """Draw text exactly as it would be sent, without sending it."""
+        width, height = self.size
+        return self._render(text, style.checked(), width, height)
+
+    @staticmethod
+    def _render(text: str, style: Style, width: int, height: int) -> render.Rendered:
+        if len(text) > MAX_TEXT_LENGTH:
+            raise ValueError(f"The text is longer than {MAX_TEXT_LENGTH} characters.")
+        return render.render_text(
+            with_line_breaks(text),
+            width,
+            height,
+            color=style.color,
+            background=style.background,
+            font_path=style.font_path,
+            layout=style.layout,
+        )
+
+    # --- connection ------------------------------------------------------
+
+    async def locate(self) -> protocol.SignInfo:
+        """Find the sign without connecting, to learn its size."""
+        async with self._lock:
+            await self._locate()
+        return self.info
+
+    async def _locate(self) -> None:
+        device, info = await self._find_sign(self._address)
+        if not info.is_ux:
+            raise ble.SignError(
+                f"Found a {info.name} sign, but only the CoolLEDUX family is supported."
+            )
+        self._device, self.info = device, info
+
+    async def _connected_sign(self) -> ble.Sign:
+        if self._sign and self._sign.is_connected:
+            return self._sign
+        await self._drop()
+        if self._device is None:
+            await self._locate()
+        try:
+            sign = self._make_sign(self._device, self.info)
+            await sign.connect()
+        except SEND_ERRORS:
+            # The remembered device may be stale. Look for the sign again.
+            await self._locate()
+            sign = self._make_sign(self._device, self.info)
+            await sign.connect()
+        self._sign = sign
+        return sign
+
+    async def _drop(self) -> None:
+        sign, self._sign = self._sign, None
+        if sign is not None:
+            try:
+                await sign.disconnect()
+            except SEND_ERRORS as err:
+                LOGGER.debug("disconnect failed: %s", err)
+
+    def _schedule_idle_disconnect(self) -> None:
+        if self._idle_task:
+            self._idle_task.cancel()
+
+        async def later() -> None:
+            await asyncio.sleep(self._idle_disconnect)
+            async with self._lock:
+                await self._drop()
+
+        self._idle_task = asyncio.create_task(later())
+
+    async def _send(self, text: str, style: Style) -> render.Rendered:
+        """Render and send. Raises ValueError for bad text, SEND_ERRORS otherwise."""
+        async with self._lock:
+            if self._idle_task:
+                self._idle_task.cancel()
+            try:
+                sign = await self._connected_sign()
+                rendered = self._render(text, style, sign.info.width, sign.info.height)
+                for attempt in range(SEND_ATTEMPTS):
+                    self._nonce = (self._nonce + 1) % 256
+                    try:
+                        await sign.send(
+                            build_transfer(rendered, sign.info, style.speed, self._nonce)
+                        )
+                        break
+                    except ble.TransferRefused:
+                        if attempt == SEND_ATTEMPTS - 1:
+                            raise
+            except SEND_ERRORS as err:
+                await self._drop()
+                self.error = str(err) or type(err).__name__
+                raise
+            self.text, self.style = text, style
+            self.scrolling = rendered.scroll
+            self.error = ""
+            self.sent_at = datetime.now()
+            self._schedule_idle_disconnect()
+            return rendered
+
+    # --- modes -----------------------------------------------------------
+
+    async def _stop_mode(self) -> None:
+        task, self._mode_task = self._mode_task, None
+        if task and task is not asyncio.current_task():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    def _http(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession()
+        return self._session
+
+    async def show_message(self, text: str, style: Style = Style()) -> render.Rendered:
+        style = style.checked()
+        self.preview(text, style)  # reject bad text before touching the sign
+        await self._stop_mode()
+        rendered = await self._send(text, style)
+        self.mode, self.detail, self.pages = "message", "", 1
+        return rendered
+
+    async def stop(self) -> None:
+        """Stop updating. The sign keeps showing whatever it has."""
+        await self._stop_mode()
+        if self.mode != "message":
+            self.mode, self.detail, self.pages = "idle", "", 1
+
+    async def _run_mode(
+        self,
+        mode: str,
+        detail: str,
+        style: Style,
+        make_pages: Callable[[], Awaitable[list[str]]],
+        wait: Callable[[], float],
+        dwell: float = DEFAULT_DWELL,
+    ) -> None:
+        """Show make_pages() now, then keep it fresh in the background.
+
+        With one page, it is sent again only when its text changes. With
+        several, the sign is sent the next page every ``dwell`` seconds.
+        ``wait()`` says how long until the pages should be made again. The
+        first send happens here so that the caller sees its errors.
+        """
+        style = style.checked()
+        dwell = max(MIN_DWELL, float(dwell))
+        await self._stop_mode()
+        if self.mode != "message":
+            self.mode, self.detail, self.pages = "idle", "", 1
+        pages = await make_pages()
+        await self._send(pages[0], style)
+        self.mode, self.detail, self.pages = mode, detail, len(pages)
+
+        async def loop() -> None:
+            nonlocal pages
+            index = 0
+            clock = asyncio.get_running_loop().time
+            refresh_at = clock() + wait()
+            while True:
+                until_refresh = max(0.0, refresh_at - clock())
+                await asyncio.sleep(min(dwell, until_refresh) if len(pages) > 1 else until_refresh)
+                try:
+                    shown = pages[index % len(pages)]
+                    if clock() >= refresh_at:
+                        pages = await make_pages()
+                        self.pages = len(pages)
+                        refresh_at = clock() + wait()
+                        if len(pages) == 1:
+                            index = 0
+                            if pages[0] != shown:
+                                await self._send(pages[0], style)
+                            self.error = ""
+                            continue
+                    if len(pages) > 1:
+                        index = (index + 1) % len(pages)
+                        await self._send(pages[index], style)
+                    self.error = ""
+                except (ValueError, sources.SourceError, *SEND_ERRORS) as err:
+                    self.error = str(err) or type(err).__name__
+                    LOGGER.warning("%s update failed: %s", mode, self.error)
+                    await asyncio.sleep(RETRY_DELAY)
+
+        self._mode_task = asyncio.create_task(loop())
+
+    @staticmethod
+    def _until_next_minute() -> float:
+        return 60 - datetime.now().second + 0.2
+
+    async def start_clock(
+        self, style: Style = Style(), fmt: str = DEFAULT_CLOCK_FORMAT
+    ) -> None:
+        clock_text(fmt, datetime.now())  # reject a bad format early
+
+        async def make_pages() -> list[str]:
+            return [clock_text(fmt, datetime.now())]
+
+        if style.layout == "auto":
+            style = replace(style, layout="static")
+        await self._run_mode("clock", "", style, make_pages, self._until_next_minute)
+
+    async def start_world_clock(
+        self, places: str | list[str], style: Style = Style()
+    ) -> None:
+        wanted = sources.parse_places(places)
+        found = [await sources.find_clock_place(self._http(), place) for place in wanted]
+
+        async def make_pages() -> list[str]:
+            return [sources.world_clock_text(found, datetime.now(timezone.utc))]
+
+        await self._run_mode(
+            "worldclock",
+            ", ".join(place.label for place in found),
+            replace(style, layout="scroll"),
+            make_pages,
+            self._until_next_minute,
+        )
+
+    async def start_stocks(
+        self,
+        symbols: str | list[str],
+        style: Style = Style(),
+        refresh: float = DEFAULT_STOCK_REFRESH,
+    ) -> None:
+        wanted = sources.parse_symbols(symbols)
+        refresh = max(MIN_REFRESH, float(refresh))
+
+        async def make_pages() -> list[str]:
+            quotes, failed = await sources.fetch_quotes(self._http(), wanted)
+            if not quotes:
+                raise sources.SourceError(
+                    "No quotes could be fetched for " + ", ".join(failed) + "."
+                )
+            return [sources.ticker_text(quotes)]
+
+        await self._run_mode(
+            "stocks", ", ".join(wanted), replace(style, layout="scroll"), make_pages, lambda: refresh
+        )
+
+    async def start_weather(
+        self,
+        locations: str | list[str],
+        style: Style = Style(),
+        unit: str = "F",
+        refresh: float = DEFAULT_WEATHER_REFRESH,
+        *,
+        with_clock: bool = False,
+        dwell: float = DEFAULT_DWELL,
+    ) -> None:
+        """Show the weather for one or more places, one page each.
+
+        ``with_clock`` adds a page with the time and date.
+        """
+        if unit.upper() not in ("F", "C"):
+            raise ValueError("The temperature unit must be F or C.")
+        refresh = max(MIN_REFRESH, float(refresh))
+        wanted = sources.parse_places(locations)
+        places = [await sources.find_place(self._http(), place) for place in wanted]
+        cache: dict = {"pages": [], "at": 0.0}
+
+        async def make_pages() -> list[str]:
+            now = asyncio.get_running_loop().time()
+            if not cache["pages"] or now - cache["at"] >= refresh:
+                cache["pages"] = [
+                    sources.weather_text(
+                        await sources.fetch_weather(self._http(), place, unit)
+                    )
+                    for place in places
+                ]
+                cache["at"] = now
+            clock = [clock_text(DEFAULT_CLOCK_FORMAT, datetime.now())] if with_clock else []
+            return clock + cache["pages"]
+
+        # With a clock page, the pages are made again each minute so the time
+        # stays right; the forecast itself is only fetched every ``refresh``.
+        wait = self._until_next_minute if with_clock else (lambda: refresh)
+        detail = ", ".join(place.label or place.name for place in places)
+        if with_clock:
+            detail = "clock and " + detail
+        await self._run_mode("weather", detail, style, make_pages, wait, dwell)
+
+    async def start_countdown(
+        self, target: date | str, label: str = "", style: Style = Style()
+    ) -> None:
+        if isinstance(target, str):
+            target = parse_date(target)
+        if target < date.today():
+            raise ValueError("The countdown date is in the past.")
+        label = " ".join(label.split())
+        if len(label) > MAX_LABEL_LENGTH:
+            raise ValueError(f"The label is longer than {MAX_LABEL_LENGTH} characters.")
+
+        async def make_pages() -> list[str]:
+            return [countdown_text(target, label, date.today())]
+
+        detail = f"{label + ', ' if label else ''}{target.isoformat()}"
+        await self._run_mode("countdown", detail, style, make_pages, self._until_next_minute)
+
+    async def close(self) -> None:
+        await self._stop_mode()
+        if self._idle_task:
+            self._idle_task.cancel()
+        async with self._lock:
+            await self._drop()
+        if self._session and not self._session.closed:
+            await self._session.close()

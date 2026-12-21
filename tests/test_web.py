@@ -1,0 +1,97 @@
+import asyncio
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from led_sign import controller as ctl
+from led_sign import web
+from tests import fakes
+
+
+def with_client(test):
+    async def go():
+        fakes.reset()
+        controller = ctl.SignController(find_sign=fakes.find_sign, make_sign=fakes.FakeSign)
+        app = web.create_app(controller, locate_on_start=False)
+        async with TestClient(TestServer(app)) as client:
+            return await test(client)
+
+    return asyncio.run(go())
+
+
+def test_index_and_status():
+    async def test(client):
+        page = await client.get("/")
+        status = await client.get("/api/status")
+        return page.status, await page.text(), await status.json()
+
+    code, html, status = with_client(test)
+    assert code == 200
+    assert "LED Sign" in html
+    assert status["mode"] == "idle"
+    assert status["sign"] is None
+
+
+def test_message_is_sent():
+    async def test(client):
+        res = await client.post("/api/message", json={"text": "Hi", "color": "#ff0000"})
+        return res.status, await res.json()
+
+    code, body = with_client(test)
+    assert code == 200
+    assert body["mode"] == "message"
+    assert body["text"] == "Hi"
+    assert body["style"]["color"] == "#ff0000"
+    assert len(fakes.FakeSign.sent) == 1
+
+
+def test_bad_requests_get_a_reason():
+    async def test(client):
+        results = []
+        for path, kwargs in [
+            ("/api/message", {"json": {"text": "  "}}),
+            ("/api/message", {"json": {"text": "Hi", "color": "nope"}}),
+            ("/api/message", {"json": {"text": "Hi", "speed": "fast"}}),
+            ("/api/message", {"json": {}}),
+            ("/api/message", {"data": "text=Hi"}),  # a form post, as another site could send
+            ("/api/message", {"data": "{not json", "headers": {"Content-Type": "application/json"}}),
+            ("/api/countdown", {"json": {"date": "tomorrow"}}),
+            ("/api/stocks", {"json": {"symbols": "!!"}}),
+            ("/api/stop", {"data": ""}),
+        ]:
+            res = await client.post(path, **kwargs)
+            results.append((res.status, (await res.json()).get("error")))
+        return results
+
+    for code, error in with_client(test):
+        assert code == 400
+        assert error
+    assert fakes.FakeSign.sent == []
+
+
+def test_preview_returns_a_picture():
+    async def test(client):
+        still = await client.get("/api/preview", params={"text": "Hi"})
+        moving = await client.get("/api/preview", params={"text": "Hi", "layout": "scroll"})
+        clock = await client.get("/api/preview", params={"clock": "1"})
+        count = await client.get("/api/preview", params={"countdown": "2999-01-01", "label": "Later"})
+        empty = await client.get("/api/preview", params={"text": ""})
+        return [(r.status, await r.json()) for r in (still, moving, clock, count, empty)]
+
+    still, moving, clock, count, empty = with_client(test)
+    assert still[0] == 200 and still[1]["image"].startswith("data:image/png;base64,")
+    assert (still[1]["width"], still[1]["height"], still[1]["scroll"]) == (144, 24, False)
+    assert moving[1]["scroll"] is True
+    assert clock[0] == 200 and count[0] == 200
+    assert empty[0] == 400
+
+
+def test_countdown_then_stop():
+    async def test(client):
+        started = await client.post("/api/countdown", json={"date": "2999-01-01", "label": "Later"})
+        stopped = await client.post("/api/stop", json={})
+        return await started.json(), await stopped.json()
+
+    started, stopped = with_client(test)
+    assert started["mode"] == "countdown"
+    assert "days until\nLater" in started["text"]
+    assert stopped["mode"] == "idle"

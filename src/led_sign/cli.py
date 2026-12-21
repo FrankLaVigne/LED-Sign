@@ -6,19 +6,28 @@ import argparse
 import asyncio
 import logging
 import sys
-from datetime import datetime
+from datetime import date, datetime
 
 from bleak.exc import BleakError
 from PIL import ImageColor
 
-from . import ble, protocol, render
+from . import render, sources
+from .controller import (
+    DEFAULT_CLOCK_FORMAT,
+    DEFAULT_SIZE,
+    DEFAULT_SPEED,
+    SEND_ERRORS,
+    SignController,
+    Style,
+    clock_text,
+    countdown_text,
+    parse_date,
+    with_line_breaks,
+)
 
-DEFAULT_SPEED = 225
-# Time on the first line, date on the second, for example "7:05 PM" and
-# "Sun Dec 20". Day and hour are formatted in code, so no padding is needed.
-DEFAULT_CLOCK_FORMAT = "{hour}:%M %p\\n%a %b {day}"
-# Used with --preview when no sign is asked for its size.
-DEFAULT_SIZE = (144, 24)
+__all__ = ["build_parser", "clock_text", "main"]
+
+ERRORS = (ValueError, sources.SourceError, *SEND_ERRORS, BleakError)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,23 +35,26 @@ def build_parser() -> argparse.ArgumentParser:
         prog="sign",
         description="Show a sentence on a CoolLEDUX Bluetooth LED sign. "
         "With no text, it asks for one sentence after another. "
-        "Write \\n in the text to start a new line.",
+        "Write \\n in the text to start a new line, and {red} or {#ff8800} "
+        "to change colour ({} changes it back).",
     )
     parser.add_argument("text", nargs="*", help="the sentence to show")
-    parser.add_argument("--clock", action="store_true", help="show the time and date, and keep them up to date until Ctrl-C")
-    parser.add_argument(
-        "--clock-format",
-        default=DEFAULT_CLOCK_FORMAT,
-        metavar="FORMAT",
-        help="strftime format for --clock; {hour} is the 12-hour hour and {day} "
-        "the day of the month, both without a leading zero",
-    )
+    live = parser.add_argument_group("live modes (they run until Ctrl-C)")
+    live.add_argument("--clock", action="store_true", help="show the time and date")
+    live.add_argument("--clock-format", default=DEFAULT_CLOCK_FORMAT, metavar="FORMAT", help="strftime format for --clock; {hour} is the 12-hour hour and {day} the day of the month, both without a leading zero")
+    live.add_argument("--world-clock", metavar="PLACES", help='scroll the time in several places, for example "UTC; DC; London"')
+    live.add_argument("--stocks", metavar="SYMBOLS", help='scroll a stock ticker, for example "AAPL, MSFT"')
+    live.add_argument("--weather", metavar="PLACES", help='show the weather for towns or postal codes, for example "Baltimore; 90210"')
+    live.add_argument("--with-clock", action="store_true", help="with --weather: take turns with the time and date")
+    live.add_argument("--unit", choices=("F", "C"), default="F", help="temperature unit for --weather (default: F)")
+    live.add_argument("--countdown", metavar="YYYY-MM-DD", help="count the days down to a date")
+    live.add_argument("--label", default="", help="what --countdown is counting down to")
     parser.add_argument("-c", "--color", default="white", help="text colour, a name or #rrggbb (default: white)")
     parser.add_argument("-b", "--background", default="black", help="background colour (default: black)")
     layout = parser.add_mutually_exclusive_group()
     layout.add_argument("--scroll", action="store_true", help="always scroll the text")
     layout.add_argument("--static", action="store_true", help="never scroll; fail if the text does not fit")
-    parser.add_argument("--speed", type=int, default=DEFAULT_SPEED, help=f"scroll speed, 0 to 255 (default: {DEFAULT_SPEED})")
+    parser.add_argument("--speed", type=int, default=DEFAULT_SPEED, help=f"scroll speed, 0 to 255, higher is faster (default: {DEFAULT_SPEED})")
     parser.add_argument("--font", help="path to a .ttf or .otf font file")
     parser.add_argument("--address", help="Bluetooth address of the sign, if more than one is in range")
     parser.add_argument("--scan", action="store_true", help="list the signs in range and exit")
@@ -52,24 +64,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _layout(args: argparse.Namespace) -> str:
-    if args.scroll:
-        return "scroll"
-    if args.static:
-        return "static"
-    return "auto"
-
-
-def _render(args: argparse.Namespace, text: str, width: int, height: int) -> render.Rendered:
-    return render.render_text(
-        text,
-        width,
-        height,
-        color=args.color,
-        background=args.background,
-        font_path=args.font,
-        layout=_layout(args),
-    )
+def _style(args: argparse.Namespace) -> Style:
+    layout = "scroll" if args.scroll else "static" if args.static else "auto"
+    return Style(args.color, args.background, layout, args.speed, args.font).checked()
 
 
 def _describe(rendered: render.Rendered) -> str:
@@ -79,48 +76,30 @@ def _describe(rendered: render.Rendered) -> str:
     return "one line" if count == 1 else f"{count} lines"
 
 
-def _transfer(args: argparse.Namespace, rendered: render.Rendered, info: protocol.SignInfo) -> protocol.Transfer:
-    return protocol.picture_transfer(
-        render.to_rgb444(rendered.image),
-        info.width,
-        info.height,
-        mode=protocol.MODE_SCROLL_LEFT if rendered.scroll else protocol.MODE_STATIC,
-        speed=args.speed if rendered.scroll else 0,
-    )
-
-
-async def _connect(args: argparse.Namespace) -> ble.Sign:
+async def _connect(args: argparse.Namespace) -> SignController:
+    controller = SignController(args.address)
     print("Looking for the sign...", file=sys.stderr)
-    device, info = await ble.find_sign(args.address)
-    if not info.is_ux:
-        raise ble.SignError(
-            f"Found a {info.name} sign, but only the CoolLEDUX family is supported."
-        )
-    sign = ble.Sign(device, info)
-    await sign.connect()
-    print(f"Connected to {info.name} ({info.width}x{info.height}).", file=sys.stderr)
-    return sign
+    try:
+        info = await controller.locate()
+    except BaseException:
+        await controller.close()
+        raise
+    print(f"Found {info.name} ({info.width}x{info.height}).", file=sys.stderr)
+    return controller
 
 
-def _with_line_breaks(text: str) -> str:
-    """Turn the two characters backslash-n into a real line break."""
-    return text.replace("\\n", "\n")
-
-
-def clock_text(fmt: str, now: datetime) -> str:
-    filled = fmt.replace("{hour}", str(now.hour % 12 or 12)).replace("{day}", str(now.day))
-    return now.strftime(_with_line_breaks(filled))
-
-
-async def _show(args: argparse.Namespace, sign: ble.Sign, text: str) -> None:
-    text = _with_line_breaks(text)
-    rendered = _render(args, text, sign.info.width, sign.info.height)
-    await sign.send(_transfer(args, rendered, sign.info))
-    print(f"Sent ({_describe(rendered)}).", file=sys.stderr)
+async def _once(args: argparse.Namespace, text: str) -> int:
+    controller = await _connect(args)
+    try:
+        rendered = await controller.show_message(text, _style(args))
+        print(f"Sent ({_describe(rendered)}).", file=sys.stderr)
+    finally:
+        await controller.close()
+    return 0
 
 
 async def _interactive(args: argparse.Namespace) -> int:
-    sign = await _connect(args)
+    controller = await _connect(args)
     print("Type a sentence and press Enter. An empty line or Ctrl-D quits.", file=sys.stderr)
     loop = asyncio.get_running_loop()
     try:
@@ -133,52 +112,47 @@ async def _interactive(args: argparse.Namespace) -> int:
             if not text.strip():
                 break
             try:
-                if not sign.is_connected:
-                    await sign.disconnect()
-                    sign = await _connect(args)
-                await _show(args, sign, text)
-            except (ValueError, ble.SignError, ble.SignNotFound, BleakError, TimeoutError) as err:
+                rendered = await controller.show_message(text, _style(args))
+                print(f"Sent ({_describe(rendered)}).", file=sys.stderr)
+            except ERRORS as err:
                 print(f"Error: {err}", file=sys.stderr)
     finally:
-        await sign.disconnect()
+        await controller.close()
     return 0
 
 
-async def _clock(args: argparse.Namespace) -> int:
-    """Show the time and date, and send them again whenever they change."""
-    sign = await _connect(args)
-    print("Showing the clock. Press Ctrl-C to stop.", file=sys.stderr)
-    shown = None
+async def _live(args: argparse.Namespace) -> int:
+    """Start one live mode and keep it running until interrupted."""
+    controller = await _connect(args)
+    style = _style(args)
     try:
+        if args.clock:
+            await controller.start_clock(style, args.clock_format)
+        elif args.world_clock:
+            await controller.start_world_clock(args.world_clock, style)
+        elif args.stocks:
+            await controller.start_stocks(args.stocks, style)
+        elif args.weather:
+            await controller.start_weather(
+                args.weather, style, args.unit, with_clock=args.with_clock
+            )
+        else:
+            await controller.start_countdown(args.countdown, args.label, style)
+        print(f"Showing {controller.mode}: {controller.detail or controller.text!r}", file=sys.stderr)
+        print("Press Ctrl-C to stop.", file=sys.stderr)
+        reported = ""
         while True:
-            text = clock_text(args.clock_format, datetime.now())
-            if text != shown:
-                try:
-                    if not sign.is_connected:
-                        await sign.disconnect()
-                        sign = await _connect(args)
-                    await _show(args, sign, text)
-                    shown = text
-                except (ble.SignError, ble.SignNotFound, BleakError, TimeoutError) as err:
-                    print(f"Error: {err} Trying again shortly.", file=sys.stderr)
-                    await asyncio.sleep(10)
-                    continue
-            # Wake just after the next minute starts.
-            await asyncio.sleep(60 - datetime.now().second + 0.2)
+            await asyncio.sleep(5)
+            if controller.error and controller.error != reported:
+                print(f"Error: {controller.error} Trying again.", file=sys.stderr)
+            reported = controller.error
     finally:
-        await sign.disconnect()
-
-
-async def _once(args: argparse.Namespace, text: str) -> int:
-    sign = await _connect(args)
-    try:
-        await _show(args, sign, text)
-    finally:
-        await sign.disconnect()
-    return 0
+        await controller.close()
 
 
 async def _scan() -> int:
+    from . import ble
+
     print("Scanning...", file=sys.stderr)
     signs = await ble.scan()
     if not signs:
@@ -198,7 +172,16 @@ def _preview(args: argparse.Namespace, text: str) -> int:
             raise ValueError("--size must look like 144x24") from None
         if width <= 0 or height <= 0:
             raise ValueError("--size must look like 144x24")
-    rendered = _render(args, _with_line_breaks(text), width, height)
+    style = _style(args)
+    rendered = render.render_text(
+        with_line_breaks(text),
+        width,
+        height,
+        color=style.color,
+        background=style.background,
+        font_path=style.font_path,
+        layout=style.layout,
+    )
     render.save_preview(rendered.image, args.preview)
     print(f"Saved {args.preview} ({_describe(rendered)}).", file=sys.stderr)
     return 0
@@ -219,31 +202,50 @@ def main(argv: list[str] | None = None) -> int:
             ImageColor.getrgb(option)
         except ValueError:
             parser.error(f"unknown colour: {option}")
+
     text = " ".join(args.text)
-    if args.clock:
-        if text.strip():
-            parser.error("--clock does not take text")
-        try:
-            text = clock_text(args.clock_format, datetime.now())
-        except ValueError as err:
-            parser.error(f"bad --clock-format: {err}")
-    if args.preview and not text.strip():
-        parser.error("--preview needs the text on the command line")
+    live = [
+        name
+        for name, on in (
+            ("--clock", args.clock),
+            ("--world-clock", args.world_clock),
+            ("--stocks", args.stocks),
+            ("--weather", args.weather),
+            ("--countdown", args.countdown),
+        )
+        if on
+    ]
+    if len(live) > 1:
+        parser.error(f"use only one of {', '.join(live)}")
+    if live and text.strip():
+        parser.error(f"{live[0]} does not take text")
+    if args.with_clock and not args.weather:
+        parser.error("--with-clock goes with --weather")
 
     try:
         if args.scan:
             return asyncio.run(_scan())
         if args.preview:
+            if args.clock:
+                text = clock_text(args.clock_format, datetime.now())
+            elif args.countdown:
+                text = countdown_text(parse_date(args.countdown), args.label, date.today())
+            elif live:
+                parser.error(f"--preview cannot be used with {live[0]}")
+            if not text.strip():
+                parser.error("--preview needs the text on the command line")
             return _preview(args, text)
-        if args.clock:
-            return asyncio.run(_clock(args))
+        if live:
+            if args.clock:
+                clock_text(args.clock_format, datetime.now())  # reject a bad format
+            return asyncio.run(_live(args))
         if text.strip():
             return asyncio.run(_once(args, text))
         return asyncio.run(_interactive(args))
     except KeyboardInterrupt:
         print(file=sys.stderr)
         return 130
-    except (ValueError, OSError, ble.SignError, ble.SignNotFound, BleakError, TimeoutError) as err:
+    except ERRORS as err:
         print(f"Error: {err}", file=sys.stderr)
         return 1
 

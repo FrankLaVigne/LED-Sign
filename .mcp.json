@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "led-sign": {
+      "command": "uv",
+      "args": ["run", "-q", "sign-mcp"]
+    }
+  }
+}

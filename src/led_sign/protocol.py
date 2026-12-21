@@ -242,6 +242,23 @@ class Transfer:
     play: bytes
 
 
+def program_transfer(contents: list[bytes]) -> Transfer:
+    """Build the transfer for a program of one or more content blocks.
+
+    Only single-block programs are known to work. A two-block program was
+    accepted by a CoolLEDUX (firmware 50) but did not simply alternate, so the
+    app flips between pictures by sending them one at a time instead.
+    """
+    if not 1 <= len(contents) <= 255:
+        raise ValueError("a program needs between 1 and 255 content blocks")
+    program_data = program(b"".join(contents), content_count=len(contents))
+    return Transfer(
+        start=start_packet(program_data, content_count=len(contents)),
+        data=data_packets(lzss.compress(program_data)),
+        play=play_packet(),
+    )
+
+
 def picture_transfer(
     pixels: bytes,
     width: int,
@@ -249,11 +266,8 @@ def picture_transfer(
     *,
     mode: int = MODE_STATIC,
     speed: int = 0,
+    stay_time: int = 0,
 ) -> Transfer:
-    content = picture_content(pixels, width, height, mode=mode, speed=speed)
-    program_data = program(content)
-    return Transfer(
-        start=start_packet(program_data),
-        data=data_packets(lzss.compress(program_data)),
-        play=play_packet(),
+    return program_transfer(
+        [picture_content(pixels, width, height, mode=mode, speed=speed, stay_time=stay_time)]
     )

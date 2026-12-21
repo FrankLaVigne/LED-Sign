@@ -1,0 +1,137 @@
+import asyncio
+from datetime import date, datetime
+
+import pytest
+
+from led_sign import controller as ctl
+from led_sign import sources
+from tests import fakes
+
+
+def make():
+    fakes.reset()
+    return ctl.SignController(find_sign=fakes.find_sign, make_sign=fakes.FakeSign)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_show_message_sends_and_reports():
+    async def go():
+        c = make()
+        rendered = await c.show_message("Hello")
+        status = c.status()
+        await c.close()
+        return rendered, status
+
+    rendered, status = run(go())
+    assert not rendered.scroll
+    assert len(fakes.FakeSign.sent) == 1
+    assert status["mode"] == "message"
+    assert status["text"] == "Hello"
+    assert status["sign"]["width"] == 144
+    assert status["error"] == ""
+
+
+def test_same_message_twice_is_not_refused():
+    async def go():
+        c = make()
+        await c.show_message("Hello")
+        await c.show_message("Hello")
+        await c.show_message("Hello there, this one is long enough to scroll", ctl.Style(layout="scroll"))
+        await c.show_message("Hello there, this one is long enough to scroll", ctl.Style(layout="scroll"))
+        await c.close()
+
+    run(go())
+    starts = [t.start for t in fakes.FakeSign.sent]
+    assert len(starts) == 4
+    assert len(set(starts)) == 4
+
+
+def test_bad_input_is_rejected_before_sending():
+    async def go():
+        c = make()
+        with pytest.raises(ValueError):
+            await c.show_message("   ")
+        with pytest.raises(ValueError):
+            await c.show_message("Hi", ctl.Style(color="nope"))
+        with pytest.raises(ValueError):
+            await c.show_message("Hi", ctl.Style(speed=999))
+        with pytest.raises(ValueError):
+            await c.show_message("x" * 501)
+        with pytest.raises(ValueError):
+            await c.start_countdown("2020-01-01", "Past")
+        with pytest.raises(ValueError):
+            await c.start_stocks("not a symbol!")
+        await c.close()
+
+    run(go())
+    assert fakes.FakeSign.sent == []
+
+
+def test_clock_mode_runs_then_stops():
+    async def go():
+        c = make()
+        await c.start_clock()
+        running = c.status()
+        await c.stop()
+        stopped = c.status()
+        await c.close()
+        return running, stopped
+
+    running, stopped = run(go())
+    assert running["mode"] == "clock"
+    assert "\n" in running["text"]
+    assert stopped["mode"] == "idle"
+
+
+def test_pages_take_turns(monkeypatch):
+    monkeypatch.setattr(ctl, "MIN_DWELL", 0.01)
+
+    async def go():
+        c = make()
+
+        async def pages():
+            return ["ONE", "TWO", "THREE"]
+
+        await c._run_mode("weather", "test", ctl.Style(), pages, lambda: 999, dwell=0.01)
+        first = c.status()
+        await asyncio.sleep(0.2)
+        later = c.status()
+        await c.close()
+        return first, later
+
+    first, later = run(go())
+    assert first["text"] == "ONE"
+    assert first["pages"] == 3
+    assert later["pages"] == 3
+    assert len(fakes.FakeSign.sent) >= 4
+
+
+def test_failed_start_leaves_mode_idle(monkeypatch):
+    async def no_quotes(session, symbols):
+        return [], list(symbols)
+
+    monkeypatch.setattr(sources, "fetch_quotes", no_quotes)
+
+    async def go():
+        c = make()
+        await c.start_clock()
+        with pytest.raises(sources.SourceError):
+            await c.start_stocks("NOPE")
+        status = c.status()
+        await c.close()
+        return status
+
+    assert run(go())["mode"] == "idle"
+
+
+def test_clock_and_countdown_text():
+    assert ctl.clock_text("{hour}:%M %p\\n%a %b {day}", datetime(2026, 12, 5, 19, 5)) == "7:05 PM\nSat Dec 5"
+    today = date(2026, 12, 20)
+    assert ctl.countdown_text(date(2026, 12, 25), "Christmas", today) == "5 days until\nChristmas"
+    assert ctl.countdown_text(date(2026, 12, 21), "Party", today) == "1 day until\nParty"
+    assert ctl.countdown_text(today, "Party", today) == "Today:\nParty"
+    assert ctl.countdown_text(date(2026, 12, 25), "", today) == "5 days to go"
+    assert ctl.countdown_text(date(2026, 12, 18), "Party", today) == "2 days since\nParty"
