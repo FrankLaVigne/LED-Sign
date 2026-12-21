@@ -1,8 +1,27 @@
 # LED-Sign
 
-Control a Bluetooth full-colour LED window sign from your own code. The sign is a 32" × 6" P5 RGB panel that normally runs from the CoolLED1248 phone app. The plan is to push live content to it on a schedule: weather, stock quotes, images and graphics.
+Control a Bluetooth full-colour LED window sign from your own code. The sign is a 32" × 6" P5 RGB panel (144 × 24 pixels, CoolLEDUX family) that normally runs from the CoolLED1248 phone app. The plan is to push live content to it on a schedule: weather, stock quotes, images and graphics.
 
-> **Status:** early research. The sign has just arrived and no code exists yet. See [NOTES.md](NOTES.md) for the research so far.
+> **Status:** a command-line app can put text, emoji and a clock on the sign. Scheduled content and a web control panel are still to come. See [NOTES.md](NOTES.md) for the research behind it.
+
+## Show a sentence on the sign
+
+You need [uv](https://docs.astral.sh/uv/) and a computer with Bluetooth in range of the sign. Close the CoolLED1248 phone app first: the sign accepts one connection at a time and is invisible to everything else while the app is connected.
+
+```sh
+uv run sign "Hello world"            # show one sentence
+uv run sign                          # keep typing sentences, one per line
+uv run sign -c "#ff8800" "On sale"   # pick the text colour
+uv run sign "Line one\nLine two"     # two lines
+uv run sign "I ❤️ bacon 🐷"           # emoji are drawn in colour
+uv run sign --clock                  # time and date, updated every minute
+uv run sign --preview out.png "Hi"   # draw to a file instead of the sign
+uv run sign --scan                   # list the signs in range
+```
+
+Text that fits is shown still, on one or two lines, as large as possible. Longer text scrolls; `--scroll` and `--static` force one or the other. `uv run sign --help` lists every option.
+
+Only the CoolLEDUX family is supported. Run the tests with `uv run pytest`.
 
 ## How it will work
 
@@ -10,7 +29,7 @@ Control a Bluetooth full-colour LED window sign from your own code. The sign is 
 data sources (weather, stocks, images)
         │
         ▼
-renderer  ──►  frame (about 160×32 pixels, full colour)
+renderer  ──►  frame (144×24 pixels, full colour)
         │
         ▼
 Bluetooth LE bridge (Pi / ESP32 / USB adapter near the sign)
@@ -19,7 +38,7 @@ Bluetooth LE bridge (Pi / ESP32 / USB adapter near the sign)
      LED sign
 ```
 
-- **Transport:** Bluetooth Low Energy, using the CoolLED protocol. It has been documented by the community, so there's no cloud API involved.
+- **Transport:** Bluetooth Low Energy, using the CoolLED protocol. It has been documented by the community, so there's no cloud API involved. So far the app talks to the sign directly from this computer's own Bluetooth.
 - **Rendering:** text, charts and icons are drawn as images on the host and then sent to the sign as pictures.
 - **Scheduling:** a small service rotates between screens and refreshes them every few minutes.
 

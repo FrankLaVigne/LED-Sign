@@ -1,0 +1,27 @@
+[project]
+name = "led-sign"
+version = "0.1.0"
+description = "Type a sentence and show it on a CoolLEDUX Bluetooth LED sign"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "bleak>=1.1",
+    "pillow>=11",
+]
+
+[project.scripts]
+sign = "led_sign.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/led_sign"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

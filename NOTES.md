@@ -45,6 +45,18 @@ Takeaway: the framing and transport are well documented. The exact commands depe
 
 General method if we have to capture traffic ourselves: turn on the phone's Bluetooth HCI snoop log, use the CoolLED app, pull the log with `adb`, and filter by the sign's MAC address in Wireshark.
 
+## First contact (2026-12-20)
+- Scanned from the Mac (which has Bluetooth; the "Hardware gap" below was about the old VM). The sign only appeared after Bluetooth was turned off on the phone.
+- It advertises as **`CoolLEDUX`**, service `FFF0`, manufacturer data `ff000006daa2 18 0090 03 32`: height 24, width 144, colour type 3 (full-colour UX), firmware 50. So it is **144×24**, not the 160×32 guessed earlier.
+- coolledx-driver does not implement UX, and its latest commit (`ba24137`) is a half-finished refactor that cannot build a frame. hass-ble-led-sign only speaks the older 1248 format. CoolLedDiy has the UX format, worked out from the decompiled app, but no licence, so `src/led_sign` is our own implementation of the same protocol. Its packets were compared with CoolLedDiy's and are byte-identical.
+- UX picture transfer, as implemented in `src/led_sign/protocol.py`:
+  1. Start packet: `02`, CRC-32 of the uncompressed program (the app's own variant, not zlib), length, `00 01 01`.
+  2. The program, LZSS-compressed (512-byte window), in 1024-byte data packets: `03 00`, total length, packet index, chunk length, chunk, XOR checksum.
+  3. Play: `1A 00`.
+- Pixels are RGB444, column by column, two bytes each: `[R, (G<<4)|B]`.
+- Replies seen from the sign: `02 00` after the start packet, and `03 00 <index, 2 bytes> 00` after each data packet. A refusal has not been seen yet.
+- Sent successfully (all packets acknowledged): a static line, two lines, emoji, and a 1179-pixel-wide picture in scroll-left mode (7 data packets). Scrolling was confirmed by looking at the sign: the whole wide picture moves right to left.
+
 ## Hardware gap
 - This VM (Hyper-V) has **no Bluetooth adapter**: `/sys/class/bluetooth` doesn't exist.
 - Options:
@@ -53,7 +65,9 @@ General method if we have to capture traffic ourselves: turn on the phone's Blue
   3. An ESP32 as a Bluetooth relay (for example, an ESPHome Bluetooth proxy)
 
 ## Next steps
-1. When the sign arrives: pair it with the CoolLED app on a phone and write down its model/family.
-2. Choose how to bridge Bluetooth (adapter vs Pi vs ESP32).
-3. Try coolledx: send text, then a still image.
-4. Then decide what to build (for example, a web control panel like the lepro one).
+1. ~~Find the sign's family~~ Done: CoolLEDUX, 144×24.
+2. ~~Send text~~ Done: `uv run sign "..."`.
+3. ~~Scrolling~~ Confirmed by eye: a picture wider than the sign, sent with mode 2, scrolls left through the whole sentence. Speed: a higher number scrolls faster. By eye, 100 and 180 were too slow, 255 a little too fast, and 225 looked right, so 225 is the app's default.
+4. Brightness and on/off for UX (CoolLedDiy says commands `04` and `05`; not tried).
+5. Decide whether the Mac stays the Bluetooth bridge or a Pi/ESP32 near the sign takes over.
+6. Web control panel (like the lepro one), then scheduled content.
