@@ -16,7 +16,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import sources
+from . import emoji, sources
 from .controller import (
     DEFAULT_CLOCK_FORMAT,
     DEFAULT_DWELL,
@@ -191,6 +191,12 @@ async def weather(request: web.Request) -> web.Response:
     return web.json_response(controller.status())
 
 
+async def emoji_list(request: web.Request) -> web.Response:
+    """Every emoji this machine can draw, grouped as on a phone keyboard."""
+    data = await asyncio.to_thread(emoji.available)
+    return web.json_response(data, headers={"Cache-Control": "max-age=3600"})
+
+
 async def loop(request: web.Request) -> web.Response:
     controller = request.app[CONTROLLER]
     data = await _body(request)
@@ -237,6 +243,7 @@ def create_app(controller: SignController, *, locate_on_start: bool = True) -> w
             web.get("/", index),
             web.get("/api/status", status),
             web.get("/api/preview", preview),
+            web.get("/api/emoji", emoji_list),
             web.post("/api/message", message),
             web.post("/api/clock", clock),
             web.post("/api/worldclock", worldclock),

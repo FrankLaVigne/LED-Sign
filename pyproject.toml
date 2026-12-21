@@ -10,6 +10,7 @@ dependencies = [
     "bleak>=1.1",
     "mcp>=2",
     "pillow>=11",
+    "uharfbuzz>=0.50",
 ]
 
 [project.scripts]

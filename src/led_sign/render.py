@@ -7,7 +7,14 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from io import BytesIO
+
 from PIL import Image, ImageColor, ImageDraw, ImageFont
+
+try:  # HarfBuzz joins multi-part emoji (flags, skin tones, families) into one picture.
+    import uharfbuzz as hb
+except ImportError:  # pragma: no cover - the plain path below still draws simple emoji
+    hb = None
 
 # Bold sans-serif fonts read best on a low-resolution sign. The first one
 # found is used; Pillow's built-in font is the fallback.
@@ -69,10 +76,14 @@ def _is_emoji_base(code: int) -> bool:
         0x1F000 <= code <= 0x1FAFF
         or 0x2600 <= code <= 0x27BF
         or 0x2B00 <= code <= 0x2BFF
-        or code in (0x203C, 0x2049, 0x2122, 0x2139, 0x3030, 0x303D)
+        or code in (0x203C, 0x2049, 0x2122, 0x2139, 0x3030, 0x303D, 0x25FD, 0x25FE)
         or 0x2190 <= code <= 0x21FF
         or 0x2300 <= code <= 0x23FF
     )
+
+
+def _is_keycap_base(char: str) -> bool:
+    return char in "0123456789#*"
 
 
 def _is_emoji_modifier(code: int) -> bool:
@@ -94,7 +105,18 @@ def split_emoji(text: str) -> list[tuple[bool, str]]:
     i = 0
     while i < len(text):
         code = ord(text[i])
-        if not _is_emoji_base(code):
+        following = text[i + 1 : i + 3]
+        if _is_keycap_base(text[i]):
+            # "1" is a digit unless a keycap mark follows it.
+            is_emoji = following[:1] == chr(_KEYCAP) or following == chr(
+                _VARIATION_SELECTOR
+            ) + chr(_KEYCAP)
+        else:
+            # A variation selector asks for the emoji form of any symbol (©️, ▶️).
+            is_emoji = _is_emoji_base(code) or (
+                code > 0x7F and following[:1] == chr(_VARIATION_SELECTOR)
+            )
+        if not is_emoji:
             plain += text[i]
             i += 1
             continue
@@ -134,9 +156,114 @@ def _emoji_font() -> ImageFont.FreeTypeFont | None:
     return None
 
 
+EMOJI_PPEM = 64
+
+
+@lru_cache(maxsize=1)
+def _emoji_shaper():
+    """A HarfBuzz font for the colour-emoji font, or None if that cannot be had."""
+    if hb is None:
+        return None
+    for candidate in EMOJI_FONT_CANDIDATES:
+        if not Path(candidate).is_file():
+            continue
+        try:
+            face = hb.Face(hb.Blob.from_file_path(candidate), 0)
+            if not face.has_color_png:
+                continue
+            font = hb.Font(face)
+            font.ppem = (EMOJI_PPEM, EMOJI_PPEM)
+            return font
+        except Exception:  # an unreadable font is the same as no font
+            continue
+    return None
+
+
+def _shape_emoji(emoji: str):
+    """Shape one emoji. Return (font, glyph infos, positions), or None."""
+    font = _emoji_shaper()
+    if font is None:
+        return None
+    buffer = hb.Buffer()
+    buffer.add_str(emoji)
+    buffer.guess_segment_properties()
+    hb.shape(font, buffer)
+    infos, positions = buffer.glyph_infos, buffer.glyph_positions
+    if not infos or any(info.codepoint == 0 for info in infos):
+        return None  # the font lacks part of it
+    return font, infos, positions
+
+
+def emoji_is_drawable(emoji: str) -> bool:
+    """True if this machine draws the emoji as one picture, as intended."""
+    if _emoji_shaper() is not None:
+        shaped = _shape_emoji(emoji)
+        if shaped is None:
+            return False
+        font, _, positions = shaped
+        # Parts the font cannot join come out side by side, wider than one cell.
+        if sum(position.x_advance for position in positions) > font.face.upem:
+            return False
+        return _shaped_emoji_glyph(emoji) is not None
+    glyph = _emoji_glyph(emoji)
+    return glyph is not None and glyph.width <= glyph.height * 1.35
+
+
+_FACING_RIGHT = ".u27A1"
+
+
+def _glyph_picture(font, glyph: int) -> Image.Image | None:
+    """The colour picture stored for one glyph of the emoji font."""
+    try:
+        png = font.get_glyph_color_png(glyph)
+        return Image.open(BytesIO(png.data)).convert("RGBA")
+    except Exception:  # no picture is stored for this glyph
+        pass
+    # Apple stores "facing right" people as a mirror of the usual glyph.
+    try:
+        name = font.glyph_to_string(glyph)
+        if name.endswith(_FACING_RIGHT):
+            usual = font.glyph_from_string(name[: -len(_FACING_RIGHT)])
+            png = font.get_glyph_color_png(usual)
+            picture = Image.open(BytesIO(png.data)).convert("RGBA")
+            return picture.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    except Exception:
+        pass
+    return None
+
+
+def _shaped_emoji_glyph(emoji: str) -> Image.Image | None:
+    shaped = _shape_emoji(emoji)
+    if shaped is None:
+        return None
+    font, infos, positions = shaped
+    per_unit = EMOJI_PPEM / font.face.upem
+    pieces: list[tuple[int, int, Image.Image]] = []
+    cursor = 0
+    for info, position in zip(infos, positions):
+        picture = _glyph_picture(font, info.codepoint)
+        if picture is not None:
+            x = round((cursor + position.x_offset) * per_unit)
+            pieces.append((x, round(-position.y_offset * per_unit), picture))
+        cursor += position.x_advance
+    if not pieces:
+        return None
+    left = min(x for x, _, _ in pieces)
+    top = min(y for _, y, _ in pieces)
+    width = max(x + picture.width for x, _, picture in pieces) - left
+    height = max(y + picture.height for _, y, picture in pieces) - top
+    canvas = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    for x, y, picture in pieces:
+        canvas.alpha_composite(picture, (x - left, y - top))
+    box = canvas.getbbox()
+    return canvas.crop(box) if box else None
+
+
 @lru_cache(maxsize=256)
 def _emoji_glyph(emoji: str) -> Image.Image | None:
     """One emoji at the font's native size, cropped, or None if unavailable."""
+    if _emoji_shaper() is not None:
+        return _shaped_emoji_glyph(emoji)
     font = _emoji_font()
     if font is None:
         return None

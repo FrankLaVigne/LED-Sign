@@ -48,7 +48,7 @@
   section[hidden] { display: none; }
   label, .label { display: block; color: var(--muted); font-size: 13px; margin: 14px 0 6px; }
   label:first-child, .label:first-child { margin-top: 0; }
-  textarea, input[type="text"], select {
+  textarea, input[type="text"], input[type="search"], select {
     width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line);
     border-radius: 9px; padding: 10px 12px; font: inherit;
   }
@@ -64,6 +64,11 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .chip.emoji { padding: 3px 8px; font-size: 19px; }
+  .chip[aria-pressed="true"], .chip[aria-expanded="true"] { border-color: var(--accent); color: var(--accent); }
+  #picker { border: 1px solid var(--line); border-radius: 9px; background: var(--bg); padding: 10px; margin-top: 10px; }
+  #emojiGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); gap: 2px; max-height: 260px; overflow-y: auto; margin-top: 10px; }
+  #emojiGrid button { border: 0; background: transparent; font-size: 24px; line-height: 1; padding: 6px 0; border-radius: 7px; cursor: pointer; }
+  #emojiGrid button:hover, #emojiGrid button:focus-visible { background: var(--panel-2); }
   .swatch { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--line); cursor: pointer; padding: 0; }
   .swatch[aria-pressed="true"] { border-color: var(--text); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--text); }
   input[type="color"] { width: 38px; height: 32px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); padding: 2px; cursor: pointer; }
@@ -120,6 +125,22 @@
     <textarea id="text" maxlength="500" placeholder="Type a sentence…" autofocus></textarea>
     <div class="hint">Enter sends, Shift+Enter starts a second line. <code>{red}word{}</code> colours part of the text.</div>
     <div class="row" id="emojis" style="margin-top:10px"></div>
+    <div id="picker" hidden>
+      <div class="row">
+        <input type="search" id="emojiSearch" placeholder="Search every emoji: dog, heart, flag, pizza…" aria-label="Search emoji" style="flex:1;min-width:180px">
+        <select id="emojiTone" aria-label="Skin tone" style="width:auto">
+          <option value="">Default skin tone</option>
+          <option value="light">Light</option>
+          <option value="medium-light">Medium-light</option>
+          <option value="medium">Medium</option>
+          <option value="medium-dark">Medium-dark</option>
+          <option value="dark">Dark</option>
+        </select>
+      </div>
+      <div class="row" id="emojiGroups" style="margin-top:8px"></div>
+      <div id="emojiGrid"></div>
+      <div class="hint" id="emojiNote"></div>
+    </div>
 
     <div class="grid">
       <div>
@@ -427,18 +448,108 @@ COLORS.forEach((color) => {
 });
 $("customColor").oninput = (e) => selectColor(e.target.value);
 
+function insertEmoji(emoji) {
+  const t = $("text");
+  const at = t.selectionStart ?? t.value.length;
+  t.value = t.value.slice(0, at) + emoji + t.value.slice(t.selectionEnd ?? at);
+  t.focus(); t.selectionStart = t.selectionEnd = at + emoji.length;
+  schedulePreview();
+}
 EMOJIS.forEach((emoji) => {
   const b = document.createElement("button");
   b.className = "chip emoji"; b.textContent = emoji; b.setAttribute("aria-label", "Add " + emoji);
-  b.onclick = () => {
-    const t = $("text");
-    const at = t.selectionStart ?? t.value.length;
-    t.value = t.value.slice(0, at) + emoji + t.value.slice(t.selectionEnd ?? at);
-    t.focus(); t.selectionStart = t.selectionEnd = at + emoji.length;
-    schedulePreview();
-  };
+  b.onclick = () => insertEmoji(emoji);
   $("emojis").appendChild(b);
 });
+
+// ---- full emoji picker ----------------------------------------------------
+const picker = { data: null, group: "", recent: [] };
+try { picker.recent = JSON.parse(localStorage.getItem("emojiRecent") || "[]").filter((e) => Array.isArray(e) && e.length === 2).slice(0, 32); } catch { picker.recent = []; }
+const RECENT = "Recently used";
+const MAX_SHOWN = 400;
+const moreEmoji = document.createElement("button");
+moreEmoji.className = "chip"; moreEmoji.textContent = "More emoji…";
+moreEmoji.setAttribute("aria-expanded", "false"); moreEmoji.setAttribute("aria-controls", "picker");
+$("emojis").appendChild(moreEmoji);
+
+// The form of an entry for the chosen skin tone, as [emoji, name].
+function toned(entry) {
+  const tone = $("emojiTone").value;
+  if (tone && entry[2]) {
+    const match = entry[2].find((v) => v[1].split(": ")[1] === tone + " skin tone");
+    if (match) return match;
+  }
+  return entry;
+}
+
+function drawPicker() {
+  if (!picker.data) return;
+  const words = $("emojiSearch").value.toLowerCase().split(/\s+/).filter(Boolean);
+  let found = [];
+  if (words.length) {
+    const hit = (e) => words.every((w) => e[1].toLowerCase().includes(w) || e[0] === w);
+    for (const group of picker.data.groups) {
+      for (const entry of group.emoji) {
+        if (hit(entry)) found.push(toned(entry));
+        // Skin-tone forms are found by naming the tone, e.g. "wave dark".
+        else if (entry[2]) found.push(...entry[2].filter(hit));
+      }
+    }
+  } else if (picker.group === RECENT) {
+    found = picker.recent;
+  } else {
+    const group = picker.data.groups.find((g) => g.name === picker.group) || picker.data.groups[0];
+    found = group.emoji.map(toned);
+  }
+  const grid = $("emojiGrid");
+  grid.replaceChildren();
+  found.slice(0, MAX_SHOWN).forEach(([emoji, name]) => {
+    const b = document.createElement("button");
+    b.textContent = emoji; b.title = name; b.setAttribute("aria-label", name); b.dataset.name = name;
+    grid.appendChild(b);
+  });
+  $("emojiGroups").querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(!words.length && b.dataset.group === picker.group)));
+  $("emojiNote").textContent = !found.length ? (words.length ? "No emoji match that." : "Nothing here yet.")
+    : found.length > MAX_SHOWN ? `Showing the first ${MAX_SHOWN} of ${found.length}. Type more to narrow it down.`
+    : words.length ? `${found.length} found.` : "";
+}
+
+async function openPicker() {
+  $("picker").hidden = false; moreEmoji.setAttribute("aria-expanded", "true");
+  if (!picker.data) {
+    $("emojiNote").textContent = "Loading…";
+    try {
+      const res = await fetch("/api/emoji");
+      if (!res.ok) throw new Error();
+      picker.data = await res.json();
+    } catch { $("emojiNote").textContent = "The emoji list could not be loaded."; return; }
+    const total = picker.data.groups.reduce((n, g) => n + g.emoji.reduce((m, e) => m + 1 + (e[2] ? e[2].length : 0), 0), 0);
+    $("emojiSearch").placeholder = `Search all ${total} emoji: dog, heart, flag, pizza…`;
+    [RECENT, ...picker.data.groups.map((g) => g.name)].forEach((name) => {
+      const b = document.createElement("button");
+      b.className = "chip"; b.textContent = name; b.dataset.group = name;
+      b.onclick = () => { picker.group = name; $("emojiSearch").value = ""; drawPicker(); };
+      $("emojiGroups").appendChild(b);
+    });
+    picker.group = picker.recent.length ? RECENT : picker.data.groups[0].name;
+  }
+  drawPicker();
+}
+moreEmoji.onclick = () => {
+  if ($("picker").hidden) openPicker();
+  else { $("picker").hidden = true; moreEmoji.setAttribute("aria-expanded", "false"); }
+};
+$("emojiSearch").oninput = drawPicker;
+$("emojiTone").onchange = drawPicker;
+$("emojiGrid").onclick = (event) => {
+  const b = event.target.closest("button");
+  if (!b) return;
+  const entry = [b.textContent, b.dataset.name];
+  picker.recent = [entry, ...picker.recent.filter((e) => e[0] !== entry[0])].slice(0, 32);
+  try { localStorage.setItem("emojiRecent", JSON.stringify(picker.recent)); } catch { /* ignore */ }
+  insertEmoji(entry[0]);
+};
+if (location.hash === "#emoji") openPicker();
 
 function bindSegment(id, key, attr) {
   $(id).querySelectorAll("button").forEach((b) => {

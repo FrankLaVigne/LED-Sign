@@ -144,3 +144,34 @@ def test_icon_falls_back_inline_when_scrolling():
     assert rendered.scroll
     assert render.split_icon("{icon:X}rest") == ("X", "rest")
     assert render.split_icon("no icon") == ("", "no icon")
+
+
+def test_every_listed_emoji_is_kept_whole():
+    from led_sign import emoji
+
+    for group in emoji.all_emoji()["groups"]:
+        for entry in group["emoji"]:
+            for item, _name in [entry[:2], *(entry[2] if len(entry) > 2 else [])]:
+                assert render.split_emoji(item) == [(True, item)], _name
+
+
+def test_digits_and_symbols_stay_text_unless_asked():
+    assert render.split_emoji("Call 1-800 #1 \u25b22% \u00a9 2026") == [
+        (False, "Call 1-800 #1 \u25b22% \u00a9 2026")
+    ]
+    assert render.split_emoji("1\ufe0f\u20e3 \u00a9\ufe0f") == [
+        (True, "1\ufe0f\u20e3"),
+        (False, " "),
+        (True, "\u00a9\ufe0f"),
+    ]
+
+
+def test_joined_emoji_draw_as_one_picture():
+    if render._emoji_shaper() is None:
+        pytest.skip("no colour emoji font with a shaper on this machine")
+    flag, thumb, family = "\U0001f1fa\U0001f1f8", "\U0001f44d\U0001f3fd", "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+    for item in (flag, thumb, family, "1\ufe0f\u20e3"):
+        assert render.emoji_is_drawable(item)
+        glyph = render._emoji_glyph(item)
+        assert glyph is not None and glyph.width <= glyph.height * 1.5
+    assert not render.emoji_is_drawable("\U0001f1fa")  # half a flag

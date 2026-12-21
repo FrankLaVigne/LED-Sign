@@ -20,7 +20,7 @@ Then open <http://127.0.0.1:8000>. The page has a live preview of the sign and o
 
 | Tab | What it shows |
 |---|---|
-| Message | Text and emoji, in any colour. Text that fits stays still on one or two lines; longer text scrolls left. |
+| Message | Text and emoji, in any colour. "More emoji…" opens a searchable picker with every emoji your computer can draw, including flags and skin tones. Text that fits stays still on one or two lines; longer text scrolls left. |
 | Clock | The time and date, or a world clock that scrolls the time in the cities you list. |
 | Stocks | A scrolling ticker: price and the day's change in green or red. |
 | Weather | An icon, the temperature, and today's high and low, for one or more towns or postal codes. It can take turns with the clock. |
@@ -31,7 +31,7 @@ Everything except a plain message keeps itself up to date for as long as the web
 
 By default only this computer can open the page. `uv run sign-web --host 0.0.0.0` lets other devices on your network use it, such as a phone. There is no password, so anyone on that network can then change the sign.
 
-Stock prices come from Yahoo Finance's unofficial chart endpoint and can be delayed. Weather and place lookups come from [Open-Meteo](https://open-meteo.com/). Neither needs an account or a key.
+The emoji list in `src/led_sign/emoji_data.json` is built from Unicode's `emoji-test.txt` (Unicode License v3) by `tools/build_emoji_data.py`. Stock prices come from Yahoo Finance's unofficial chart endpoint and can be delayed. Weather and place lookups come from [Open-Meteo](https://open-meteo.com/). Neither needs an account or a key.
 
 ## Command line
 

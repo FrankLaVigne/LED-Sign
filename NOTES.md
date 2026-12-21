@@ -64,6 +64,11 @@ General method if we have to capture traffic ourselves: turn on the phone's Blue
 - Yahoo's chart endpoint (`query1.finance.yahoo.com/v8/finance/chart/SYMBOL?interval=1d&range=1d`) gives `regularMarketPrice` and `chartPreviousClose` without a key. Stooq's CSV endpoint no longer exists.
 - Open-Meteo's geocoder accepts postal codes as well as names, and returns the time zone, which the world clock uses.
 
+## Emoji and other scripts (2026-12-20)
+- Pillow without Raqm draws a multi-part emoji (flag, skin tone, family) as its separate parts side by side. The renderer now shapes each emoji with HarfBuzz (`uharfbuzz`) and reads the PNG for each glyph from the font. With Apple Color Emoji this draws 3,941 of the 3,963 emoji in Unicode 18; the rest are Unicode 18 additions the font lacks, plus the male, female and medical signs, which it has only as text.
+- Apple stores "facing right" people as a glyph with no picture, named like the usual glyph plus `.u27A1`; the renderer mirrors the usual one.
+- Text uses Arial Bold, which covers Latin with accents, Greek and Cyrillic. It has no Chinese, Japanese, Korean, Hindi or Thai, which come out as empty boxes. Hebrew and Arabic letters exist but are drawn left to right and unjoined, so they read wrongly. Not fixed yet.
+
 ## Hardware gap
 - This VM (Hyper-V) has **no Bluetooth adapter**: `/sys/class/bluetooth` doesn't exist.
 - Options:

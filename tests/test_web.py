@@ -95,3 +95,15 @@ def test_countdown_then_stop():
     assert started["mode"] == "countdown"
     assert "days until\nLater" in started["text"]
     assert stopped["mode"] == "idle"
+
+
+def test_emoji_list():
+    async def test(client):
+        res = await client.get("/api/emoji")
+        return res.status, await res.json()
+
+    code, body = with_client(test)
+    assert code == 200
+    assert "Unicode" in body["license"]
+    for group in body["groups"]:
+        assert group["name"] and group["emoji"]
