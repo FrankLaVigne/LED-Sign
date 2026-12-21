@@ -309,24 +309,34 @@ COLUMN = "{col}"
 MAX_COLUMNS = 4
 
 
+COLUMN_GAP = 4
+
+
 def _render_columns(
     parts: list[str], width: int, height: int, color: str, background: str, font_path
 ) -> Rendered:
-    """Draw each part in its own column. Raises TextDoesNotFit if one is too long."""
+    """Draw each part in its own column. Raises TextDoesNotFit if one is too long.
+
+    Every column uses the same letter size, the largest that fits them all.
+    """
     each = width // len(parts)
+    inner = each - COLUMN_GAP
+
+    def draw(part: str, largest: int) -> Rendered:
+        return render_text(
+            part, inner, height, color=color, background=background,
+            font_path=font_path, layout="static", max_font_size=largest,
+        )
+
+    size = min(draw(part, MAX_FONT_SIZE).font_size for part in parts)
     image = Image.new("RGB", (width, height), ImageColor.getrgb(background)[:3])
-    left = (width - each * len(parts)) // 2
-    sizes: list[int] = []
+    left = (width - each * len(parts)) // 2 + COLUMN_GAP // 2
     lines: list[str] = []
     for index, part in enumerate(parts):
-        column = render_text(
-            part, each, height, color=color, background=background,
-            font_path=font_path, layout="static",
-        )
+        column = draw(part, size)
         image.paste(column.image, (left + index * each, 0))
-        sizes.append(column.font_size)
         lines.extend(column.lines)
-    return Rendered(image, False, min(sizes), tuple(lines))
+    return Rendered(image, False, size, tuple(lines))
 
 
 # "{red}" or "{#ff8800}" switches the text colour; "{}" switches it back.
@@ -482,23 +492,25 @@ def _lines_fit(lines: list[str], font_path, size: int, color, width: int, height
 
 
 def _fit_given_lines(
-    lines: list[str], font_path: str | None, color, width: int, height: int
+    lines: list[str], font_path: str | None, color, width: int, height: int,
+    largest: int = MAX_FONT_SIZE,
 ) -> tuple[int, list[str]] | None:
     """Largest font size at which each given line fits its share of the sign."""
-    for size in range(MAX_FONT_SIZE, MIN_FONT_SIZE - 1, -1):
+    for size in range(largest, MIN_FONT_SIZE - 1, -1):
         if _lines_fit(lines, font_path, size, color, width, height):
             return size, lines
     return None
 
 
 def _fit_lines(
-    text: str, font_path: str | None, color, width: int, height: int, line_count: int
+    text: str, font_path: str | None, color, width: int, height: int, line_count: int,
+    largest: int = MAX_FONT_SIZE,
 ) -> tuple[int, list[str]] | None:
     """Largest font size at which the text fits in exactly line_count lines."""
     words = text.split()
     if len(words) < line_count:
         return None
-    for size in range(MAX_FONT_SIZE, MIN_FONT_SIZE - 1, -1):
+    for size in range(largest, MIN_FONT_SIZE - 1, -1):
         lines = _wrap(words, font_path, size, color, width, line_count)
         if lines is None or len(lines) != line_count:
             continue
@@ -552,6 +564,7 @@ def render_text(
     background: str = "black",
     font_path: str | None = None,
     layout: str = "auto",
+    max_font_size: int = MAX_FONT_SIZE,
 ) -> Rendered:
     """Draw text for a sign that is width x height pixels.
 
@@ -598,13 +611,13 @@ def render_text(
             # The icon takes the left edge; the text gets what is left.
             room = width - picture.width - ICON_GAP - 1
             fit = (
-                _fit_given_lines(given, font_path, fill, room, height)
+                _fit_given_lines(given, font_path, fill, room, height, max_font_size)
                 if len(given) > 1
                 else max(
                     (
                         option
                         for count in (1, 2)
-                        if (option := _fit_lines(text, font_path, fill, room, height, count))
+                        if (option := _fit_lines(text, font_path, fill, room, height, count, max_font_size))
                     ),
                     key=lambda option: (option[0], -len(option[1])),
                     default=None,
@@ -623,13 +636,13 @@ def render_text(
         given = [f"{icon} {given[0]}", *given[1:]] if given else [icon]
     if layout != "scroll":
         if len(given) > 1:
-            fit = _fit_given_lines(given, font_path, fill, width, height)
+            fit = _fit_given_lines(given, font_path, fill, width, height, max_font_size)
             options = [fit] if fit else []
         else:
             options = [
                 fit
                 for count in (1, 2)
-                if (fit := _fit_lines(text, font_path, fill, width, height, count))
+                if (fit := _fit_lines(text, font_path, fill, width, height, count, max_font_size))
             ]
         if options:
             # Bigger letters win; one line wins a tie.

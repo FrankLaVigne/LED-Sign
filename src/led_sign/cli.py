@@ -45,8 +45,12 @@ def build_parser() -> argparse.ArgumentParser:
     live.add_argument("--world-clock", metavar="PLACES", help='scroll the time in several places, for example "UTC; DC; London"')
     live.add_argument("--stocks", metavar="SYMBOLS", help='scroll a stock ticker, for example "AAPL, MSFT"')
     live.add_argument("--weather", metavar="PLACES", help='show the weather for towns or postal codes, for example "Baltimore; 90210"')
+    live.add_argument("--columns", action="store_true", help="with --world-clock: three places side by side, standing still, instead of scrolling")
     live.add_argument("--with-clock", action="store_true", help="with --weather: take turns with the time and date")
     live.add_argument("--forecast", action="store_true", help="with --weather: add a page for the next 24 hours")
+    live.add_argument("--sun", action="store_true", help="with --weather: add sunrise and sunset")
+    live.add_argument("--tides", action="store_true", help="with --weather: add the next high and low tide (United States coasts)")
+    live.add_argument("--moon", action="store_true", help="with --weather: add the phase of the moon")
     live.add_argument("--outlook", action="store_true", help="with --weather: add a page for the next three days")
     live.add_argument("--unit", choices=("F", "C"), default="F", help="temperature unit for --weather (default: F)")
     live.add_argument("--countdown", metavar="YYYY-MM-DD", help="count the days down to a date")
@@ -131,13 +135,14 @@ async def _live(args: argparse.Namespace) -> int:
         if args.clock:
             await controller.start_clock(style, args.clock_format)
         elif args.world_clock:
-            await controller.start_world_clock(args.world_clock, style)
+            await controller.start_world_clock(args.world_clock, style, columns=args.columns)
         elif args.stocks:
             await controller.start_stocks(args.stocks, style)
         elif args.weather:
             await controller.start_weather(
                 args.weather, style, args.unit, with_clock=args.with_clock,
                 forecast=args.forecast, outlook=args.outlook,
+                sun=args.sun, tides=args.tides, moon=args.moon,
             )
         else:
             await controller.start_countdown(args.countdown, args.label, style)
@@ -222,10 +227,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"use only one of {', '.join(live)}")
     if live and text.strip():
         parser.error(f"{live[0]} does not take text")
+    if args.columns and not args.world_clock:
+        parser.error("--columns goes with --world-clock")
     if args.with_clock and not args.weather:
         parser.error("--with-clock goes with --weather")
-    if (args.forecast or args.outlook) and not args.weather:
-        parser.error("--forecast and --outlook go with --weather")
+    if (args.forecast or args.outlook or args.sun or args.tides or args.moon) and not args.weather:
+        parser.error("--forecast, --outlook, --sun, --tides and --moon go with --weather")
 
     try:
         if args.scan:

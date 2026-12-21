@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
+import math
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -149,6 +150,7 @@ class Place:
 
 
 MAX_PLACES = 8
+MAX_CLOCK_PLACES = 15
 # Short names people type that the place search does not understand.
 PLACE_ALIASES = {
     "dc": "Washington, District of Columbia",
@@ -160,15 +162,16 @@ PLACE_ALIASES = {
 }
 
 
-def parse_places(text: str | list[str]) -> list[str]:
+def parse_places(text: str | list[str], limit: int = 0) -> list[str]:
     """Split "Baltimore; London; 90210" (or one place per line) into a list."""
     parts = re.split(r"[;\n]+", text) if isinstance(text, str) else list(text)
     places = [" ".join(str(part).split()) for part in parts]
     places = [place for place in places if place]
     if not places:
         raise ValueError("Give at least one place.")
-    if len(places) > MAX_PLACES:
-        raise ValueError(f"At most {MAX_PLACES} places at a time.")
+    limit = limit or MAX_PLACES
+    if len(places) > limit:
+        raise ValueError(f"At most {limit} places at a time.")
     return places
 
 
@@ -423,6 +426,216 @@ def outlook_text(forecast: Forecast) -> str:
     return "{col}".join(columns)
 
 
+def _short_time(moment: datetime) -> str:
+    """A time narrow enough to put two on a line: "7:22a", "10:30p"."""
+    return f"{moment.hour % 12 or 12}:{moment:%M}{'a' if moment.hour < 12 else 'p'}"
+
+
+# --- sunrise and sunset ---
+
+
+@dataclass(frozen=True)
+class Sun:
+    place: str
+    sunrise: datetime  # local time at the place
+    sunset: datetime
+
+
+async def fetch_sun(session: aiohttp.ClientSession, place: Place) -> Sun:
+    try:
+        data = await _get_json(
+            session,
+            FORECAST_URL,
+            latitude=f"{place.latitude:.4f}",
+            longitude=f"{place.longitude:.4f}",
+            daily="sunrise,sunset",
+            timezone="auto",
+            forecast_days="1",
+        )
+        daily = data["daily"]
+        return Sun(
+            place=place.label or place.name,
+            sunrise=datetime.fromisoformat(daily["sunrise"][0]),
+            sunset=datetime.fromisoformat(daily["sunset"][0]),
+        )
+    except SourceError as err:
+        raise SourceError(f"Could not get the sunrise for {place.name}: {err}.") from err
+    except (KeyError, IndexError, TypeError, ValueError) as err:
+        # Near the poles there are days with no sunrise or sunset at all.
+        raise SourceError(f"There is no sunrise and sunset for {place.name} today.") from err
+
+
+def sun_text(sun: Sun) -> str:
+    """Today's sunrise and sunset at a place."""
+    return (
+        f"{{icon:\U0001F305}}{sun.place} sun\n"
+        f"{{{WARM}}}{_short_time(sun.sunrise)}{{}} - "
+        f"{{{COOL}}}{_short_time(sun.sunset)}{{}}"
+    )
+
+
+# --- moon ---
+
+SYNODIC_MONTH = 29.530588853  # days from one new moon to the next, on average
+_KNOWN_NEW_MOON = datetime(2000, 1, 6, 18, 14, tzinfo=timezone.utc)
+_MOON_PHASES = (  # (the cycle fraction it ends at, name, emoji)
+    (0.03, "New moon", "\U0001F311"),
+    (0.22, "Waxing crescent", "\U0001F312"),
+    (0.28, "First quarter", "\U0001F313"),
+    (0.47, "Waxing gibbous", "\U0001F314"),
+    (0.53, "Full moon", "\U0001F315"),
+    (0.72, "Waning gibbous", "\U0001F316"),
+    (0.78, "Last quarter", "\U0001F317"),
+    (0.97, "Waning crescent", "\U0001F318"),
+    (1.01, "New moon", "\U0001F311"),
+)
+
+
+@dataclass(frozen=True)
+class Moon:
+    name: str
+    emoji: str
+    lit: int  # percent of the disc that is lit
+    next_name: str  # "Full" or "New", whichever comes first
+    next_date: date
+
+
+def moon_phase(now: datetime) -> Moon:
+    """The moon's phase, from the average length of its cycle.
+
+    This needs no network. The real moon runs up to about half a day ahead of
+    or behind the average, so the date of the next full or new moon can be a
+    day out.
+    """
+    days = (now.astimezone(timezone.utc) - _KNOWN_NEW_MOON).total_seconds() / 86400
+    fraction = (days % SYNODIC_MONTH) / SYNODIC_MONTH
+    name, emoji = next((n, e) for end, n, e in _MOON_PHASES if fraction < end)
+    lit = round((1 - math.cos(2 * math.pi * fraction)) / 2 * 100)
+    to_full = ((0.5 - fraction) % 1) * SYNODIC_MONTH
+    to_new = ((1 - fraction) % 1) * SYNODIC_MONTH
+    # While the moon is full (or new), the next thing to wait for is the other one.
+    if name == "Full moon" or (name != "New moon" and to_new < to_full):
+        next_name, wait = "New", to_new
+    else:
+        next_name, wait = "Full", to_full
+    return Moon(name, emoji, lit, next_name, (now + timedelta(days=wait)).date())
+
+
+def moon_text(moon: Moon) -> str:
+    return (
+        f"{{icon:{moon.emoji}}}{moon.name}\n"
+        f"{moon.lit}% {{{COOL}}}{moon.next_name} {moon.next_date:%b} {moon.next_date.day}{{}}"
+    )
+
+
+# --- tides (NOAA, United States only) ---
+
+TIDE_STATIONS_URL = "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json"
+TIDE_URL = "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter"
+MAX_TIDE_STATION_KM = 80.0
+_tide_stations: list["TideStation"] = []
+
+
+@dataclass(frozen=True)
+class TideStation:
+    id: str
+    name: str
+    latitude: float
+    longitude: float
+
+
+@dataclass(frozen=True)
+class Tide:
+    time: datetime  # local time at the station
+    high: bool
+
+
+def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    lat1, lon1, lat2, lon2 = map(math.radians, (lat1, lon1, lat2, lon2))
+    a = (
+        math.sin((lat2 - lat1) / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    )
+    return 6371.0 * 2 * math.asin(math.sqrt(a))
+
+
+async def find_tide_station(session: aiohttp.ClientSession, place: Place) -> TideStation:
+    """The NOAA tide station nearest a place. NOAA covers United States coasts."""
+    global _tide_stations
+    if not _tide_stations:
+        try:
+            data = await _get_json(session, TIDE_STATIONS_URL, type="tidepredictions")
+            _tide_stations = [
+                TideStation(str(s["id"]), str(s["name"]), float(s["lat"]), float(s["lng"]))
+                for s in data["stations"]
+            ]
+        except SourceError as err:
+            raise SourceError(f"Could not get the list of tide stations: {err}.") from err
+        except (KeyError, TypeError, ValueError) as err:
+            raise SourceError("Could not read the list of tide stations.") from err
+    if not _tide_stations:
+        raise SourceError("The list of tide stations is empty.")
+    nearest = min(
+        _tide_stations,
+        key=lambda s: _distance_km(place.latitude, place.longitude, s.latitude, s.longitude),
+    )
+    away = _distance_km(place.latitude, place.longitude, nearest.latitude, nearest.longitude)
+    if away > MAX_TIDE_STATION_KM:
+        raise SourceError(
+            f"There is no tide station near {place.label or place.name}. "
+            "Tides are available for places on United States coasts."
+        )
+    return nearest
+
+
+async def fetch_tides(
+    session: aiohttp.ClientSession, station: TideStation, start: date
+) -> list[Tide]:
+    """High and low tides at a station for ``start`` and the two days after."""
+    try:
+        data = await _get_json(
+            session,
+            TIDE_URL,
+            product="predictions",
+            interval="hilo",
+            datum="MLLW",
+            station=station.id,
+            time_zone="lst_ldt",
+            units="english",
+            format="json",
+            begin_date=f"{start:%Y%m%d}",
+            range="72",
+        )
+        if "predictions" not in data:
+            raise SourceError(str((data.get("error") or {}).get("message", "no data")).strip())
+        return [
+            Tide(datetime.strptime(item["t"], "%Y-%m-%d %H:%M"), item["type"] == "H")
+            for item in data["predictions"]
+        ]
+    except SourceError as err:
+        raise SourceError(f"Could not get the tides at {station.name}: {err}.") from err
+    except (KeyError, TypeError, ValueError, AttributeError) as err:
+        raise SourceError(f"Could not read the tides at {station.name}.") from err
+
+
+def tide_text(place: str, tides: list[Tide], now: datetime) -> str:
+    """The next high and the next low tide after ``now`` (station local time)."""
+    coming = [tide for tide in tides if tide.time >= now]
+    upcoming = [
+        tide
+        for kind in (True, False)
+        if (tide := next((t for t in coming if t.high is kind), None))
+    ]
+    if not upcoming:
+        raise SourceError(f"There are no tide times for {place}.")
+    upcoming.sort(key=lambda tide: tide.time)
+    bottom = " ".join(
+        f"{{{WARM if tide.high else COOL}}}{'H' if tide.high else 'L'} {_short_time(tide.time)}{{}}"
+        for tide in upcoming
+    )
+    return f"{{icon:\U0001F30A}}{place} tide\n{bottom}"
+
+
 def weather_text(weather: Weather) -> str:
     """A large icon, then two lines: place and temperature, conditions and range."""
     description, emoji = describe_weather(weather.code, weather.is_day)
@@ -466,11 +679,83 @@ async def find_clock_place(session: aiohttp.ClientSession, query: str) -> ClockP
     return ClockPlace(label, place.timezone)
 
 
+def _clock_time(place: ClockPlace, now: datetime) -> str:
+    local = now.astimezone(ZoneInfo(place.timezone))
+    return f"{local.hour % 12 or 12}:{local:%M} {local:%p}"
+
+
+def short_place_names(label: str) -> list[str]:
+    """Shorter and shorter ways to write a place, for a narrow column."""
+    names = [label]
+    head = re.split(r",| am | an der | upon | de ", label)[0].strip()
+    if head:
+        names.append(head)
+    words = head.split()
+    if len(words) > 1:
+        names.append("".join(word[0] for word in words).upper())  # San Francisco -> SF
+    names.append(head[:6].strip() + ".")
+    return list(dict.fromkeys(names))
+
+
+def share_out(items: list, per_page: int = 3) -> list[list]:
+    """Split items into pages of at most ``per_page``, as evenly as possible.
+
+    Seven items make pages of 3, 2 and 2, not 3, 3 and 1, so that no page is
+    left with a single item unless there is only one.
+    """
+    if not items:
+        return []
+    page_count = -(-len(items) // per_page)
+    pages, start = [], 0
+    for index in range(page_count):
+        size = len(items) // page_count + (1 if index < len(items) % page_count else 0)
+        pages.append(items[start : start + size])
+        start += size
+    return pages
+
+
+def parse_place_groups(text: str | list[str], per_page: int = 3) -> list[list[str]]:
+    """Read which places share a screen: one screen per line.
+
+    "DC\\nLondon; Tokyo" is two screens, DC by itself and then the other two.
+    Text on a single line is shared out evenly instead. A line with more
+    than ``per_page`` places is shared out over several screens.
+    """
+    lines = text.splitlines() if isinstance(text, str) else [str(item) for item in text]
+    lines = [line for line in lines if line.strip(" ;")]
+    everything = parse_places(";".join(lines), MAX_CLOCK_PLACES)
+    if len(lines) == 1:
+        return share_out(everything, per_page)
+    groups: list[list[str]] = []
+    for line in lines:
+        groups.extend(share_out(parse_places(line, MAX_CLOCK_PLACES), per_page))
+    return groups
+
+
+def world_clock_columns(pages: list[list[ClockPlace]], now: datetime) -> list[str]:
+    """One text per page. Places that share a page get a column each, with
+    the place in colour and its time below; a place by itself also gets its date."""
+    texts = []
+    for places in pages:
+        if len(places) == 1:
+            place = places[0]
+            local = now.astimezone(ZoneInfo(place.timezone))
+            texts.append(
+                f"{{{COOL}}}{place.label}{{}} {_clock_time(place, now)}\n"
+                f"{local:%a %b} {local.day}"
+            )
+        else:
+            texts.append(
+                "{col}".join(
+                    f"{{{COOL}}}{place.label}{{}}\n{_clock_time(place, now)}" for place in places
+                )
+            )
+    return texts
+
+
 def world_clock_text(places: list[ClockPlace], now: datetime) -> str:
     """One scrolling line: each place in colour, then its local time."""
     parts = []
     for place in places:
-        local = now.astimezone(ZoneInfo(place.timezone))
-        time = f"{local.hour % 12 or 12}:{local:%M} {local:%p}"
-        parts.append(f"{{{COOL}}}{place.label}{{}} {time}")
+        parts.append(f"{{{COOL}}}{place.label}{{}} {_clock_time(place, now)}")
     return "    ".join(parts)

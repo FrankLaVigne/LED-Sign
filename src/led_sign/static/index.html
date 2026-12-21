@@ -175,8 +175,16 @@
     </div>
     <hr style="border:0;border-top:1px solid var(--line);margin:20px 0 16px">
     <label for="cities">World clock cities</label>
-    <textarea id="cities" rows="3" style="font-size:15px" placeholder="UTC; DC; London; Tokyo" spellcheck="false"></textarea>
-    <div class="hint">Separate cities with semicolons or put one on each line. A postal code or a zone name such as <code>Europe/London</code> also works. The times scroll across the sign and update every minute.</div>
+    <textarea id="cities" rows="4" style="font-size:15px" placeholder="UTC; DC; London; Tokyo" spellcheck="false"></textarea>
+    <div class="hint">Each line is one screen. Put up to three cities on a line, separated by semicolons, to show them side by side; a city on a line by itself gets the whole screen, with its date. A postal code or a zone name such as <code>Europe/London</code> also works. The times update every minute.</div>
+    <div class="label">Layout</div>
+    <div class="seg" id="clockView">
+      <button data-view="columns" aria-pressed="true">Side by side</button>
+      <button data-view="scroll" aria-pressed="false">Scroll them all</button>
+    </div>
+    <div class="hint">Side by side stands still, with long names shortened to fit, and the screens take turns. If everything is on one line, the cities are shared out evenly.</div>
+    <label for="clockSeconds">Seconds per screen</label>
+    <input type="text" id="clockSeconds" inputmode="numeric" value="15" style="max-width:120px">
     <div class="actions">
       <button class="primary" data-start="worldclock">Show the world clock</button>
       <span class="note" data-note="worldclock"></span>
@@ -208,6 +216,9 @@
     <input type="text" id="weatherSeconds" inputmode="numeric" value="15" style="max-width:120px">
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:14px"><input type="checkbox" id="withForecast" style="width:17px;height:17px;accent-color:var(--accent)"> Add the next 24 hours</label>
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withOutlook" style="width:17px;height:17px;accent-color:var(--accent)"> Add a 3-day outlook</label>
+    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withSun" style="width:17px;height:17px;accent-color:var(--accent)"> Add sunrise and sunset</label>
+    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withTides" style="width:17px;height:17px;accent-color:var(--accent)"> Add high and low tide (United States coasts, from NOAA)</label>
+    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withMoon" style="width:17px;height:17px;accent-color:var(--accent)"> Add the phase of the moon</label>
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withClock" style="width:17px;height:17px;accent-color:var(--accent)"> Take turns with the time and date</label>
     <div class="label">Temperature</div>
     <div class="seg" id="unit">
@@ -230,6 +241,9 @@
         <option value="weather">Weather now</option>
         <option value="weather:next24">Weather: next 24 hours</option>
         <option value="weather:outlook">Weather: 3-day outlook</option>
+        <option value="weather:sun">Sunrise and sunset</option>
+        <option value="weather:tides">High and low tide</option>
+        <option value="moon">Phase of the moon</option>
         <option value="countdown">Countdown</option>
         <option value="stocks">Stock ticker</option>
         <option value="worldclock">World clock</option>
@@ -272,7 +286,7 @@ const EMOJIS = ["🐶", "🐷", "❤️", "⭐", "🔥", "🎉", "☕", "🍕", 
 const SAMPLE_TICKER = "AAPL 337.76 {#00ff00}▲2.75%{}    MSFT 512.10 {#ff0000}▼0.42%{}";
 const SAMPLE_WEATHER = "{icon:☀️}Baltimore 72°F\nClear {#ff8800}H75°{} {#55aaff}L58°{}";
 
-const state = { tab: "message", color: "#ffffff", layout: "auto", unit: "F", status: null };
+const state = { tab: "message", color: "#ffffff", layout: "auto", unit: "F", clockView: "columns", status: null };
 
 // ---- LED preview -----------------------------------------------------
 const canvas = $("led");
@@ -334,7 +348,7 @@ function previewRequest() {
   }
   const plain = { color: "#ffffff", layout: "auto", speed: 225 };
   if (state.tab === "clock") {
-    if (s && s.mode === "worldclock" && s.text) return { label: "On the sign now", params: { ...plain, layout: "scroll", text: s.text } };
+    if (s && s.mode === "worldclock" && s.text) return { label: "On the sign now", params: { ...plain, layout: s.style.layout, text: s.text } };
     return { label: "Clock", params: { ...plain, layout: "static", clock: 1 } };
   }
   if (state.tab === "loop") {
@@ -579,6 +593,7 @@ function bindSegment(id, key, attr) {
 }
 bindSegment("layout", "layout", "layout");
 bindSegment("unit", "unit", "unit");
+bindSegment("clockView", "clockView", "view");
 
 $("speed").oninput = () => { $("speedValue").textContent = $("speed").value; if (frame) frame.speed = Number($("speed").value); };
 $("text").oninput = schedulePreview;
@@ -615,9 +630,9 @@ $("send").onclick = () => {
 // ---- clock, stocks, weather ---------------------------------------------
 const STARTERS = {
   clock: () => post("/api/clock", {}),
-  worldclock: () => post("/api/worldclock", { places: $("cities").value }),
+  worldclock: () => post("/api/worldclock", { places: $("cities").value, columns: state.clockView === "columns", seconds: $("clockSeconds").value }),
   stocks: () => post("/api/stocks", { symbols: $("symbols").value, refresh_minutes: Number($("stockRefresh").value) }),
-  weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked, forecast: $("withForecast").checked, outlook: $("withOutlook").checked, seconds: $("weatherSeconds").value }),
+  weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked, forecast: $("withForecast").checked, outlook: $("withOutlook").checked, sun: $("withSun").checked, tides: $("withTides").checked, moon: $("withMoon").checked, seconds: $("weatherSeconds").value }),
   loop: () => post("/api/loop", { items: loopItems, seconds: $("loopSeconds").value }),
   countdown: () => post("/api/countdown", { date: $("countDate").value, label: $("countLabel").value }),
 };
@@ -631,7 +646,7 @@ document.querySelectorAll("[data-start]").forEach((button) => {
     try {
       localStorage.setItem("symbols", $("symbols").value); localStorage.setItem("location", $("location").value);
       localStorage.setItem("cities", $("cities").value); localStorage.setItem("withClock", $("withClock").checked ? "1" : "");
-      localStorage.setItem("withForecast", $("withForecast").checked ? "1" : ""); localStorage.setItem("withOutlook", $("withOutlook").checked ? "1" : "");
+      ["withForecast", "withOutlook", "withSun", "withTides", "withMoon"].forEach((id) => localStorage.setItem(id, $(id).checked ? "1" : ""));
       localStorage.setItem("countDate", $("countDate").value); localStorage.setItem("countLabel", $("countLabel").value);
     } catch { /* ignore */ }
   }, "On the sign.");
@@ -642,14 +657,15 @@ $("stop").onclick = () => post("/api/stop", {}).catch((err) => { $("statusError"
 const LOOP_FIELDS = {
   message: [["text", "Text", "Open until 9"], ["color", "Colour", "white"]],
   clock: [],
+  moon: [],
   weather: [["place", "Town or postal code", "Baltimore"], ["unit", "F or C", "F"]],
   countdown: [["date", "Date (YYYY-MM-DD)", "2027-01-01"], ["label", "What is it?", "New Year"]],
   stocks: [["symbols", "Symbols", "AAPL, MSFT"]],
   worldclock: [["places", "Cities", "UTC; London; Tokyo"]],
 };
-const LOOP_NAMES = { message: "Message", clock: "Time and date", weather: "Weather", countdown: "Countdown", stocks: "Stock ticker", worldclock: "World clock" };
+const LOOP_NAMES = { moon: "Moon phase", message: "Message", clock: "Time and date", weather: "Weather", countdown: "Countdown", stocks: "Stock ticker", worldclock: "World clock" };
 const LOOP_EMOJI_FIELD = { message: "text", countdown: "label" };
-const WEATHER_VIEW_NAMES = { next24: "Next 24 hours", outlook: "3-day outlook" };
+const WEATHER_VIEW_NAMES = { next24: "Next 24 hours", outlook: "3-day outlook", sun: "Sunrise, sunset", tides: "Tides" };
 const loopName = (item) => (item.type === "weather" && WEATHER_VIEW_NAMES[item.view]) || LOOP_NAMES[item.type];
 let loopItems = [];
 try { loopItems = JSON.parse(localStorage.getItem("loopItems") || "[]").filter((item) => LOOP_FIELDS[item.type]); } catch { loopItems = []; }
@@ -732,10 +748,9 @@ try {
   $("symbols").value = localStorage.getItem("symbols") || "";
   $("location").value = localStorage.getItem("location") || "";
   $("countDate").value = localStorage.getItem("countDate") || "";
-  $("cities").value = localStorage.getItem("cities") || "UTC; DC; London; Frankfurt am Main; San Francisco; Tokyo; Tel Aviv";
+  $("cities").value = localStorage.getItem("cities") || "DC\nUTC; London; Frankfurt am Main\nSan Francisco; Tokyo; Tel Aviv";
   $("withClock").checked = Boolean(localStorage.getItem("withClock"));
-  $("withForecast").checked = Boolean(localStorage.getItem("withForecast"));
-  $("withOutlook").checked = Boolean(localStorage.getItem("withOutlook"));
+  ["withForecast", "withOutlook", "withSun", "withTides", "withMoon"].forEach((id) => { $(id).checked = Boolean(localStorage.getItem(id)); });
   $("countLabel").value = localStorage.getItem("countLabel") || "";
 } catch { /* ignore */ }
 drawRecent();

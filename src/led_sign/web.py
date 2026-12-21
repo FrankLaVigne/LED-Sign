@@ -189,6 +189,9 @@ async def weather(request: web.Request) -> web.Response:
         dwell=_number(data, "seconds", DEFAULT_DWELL),
         forecast=bool(data.get("forecast")),
         outlook=bool(data.get("outlook")),
+        sun=bool(data.get("sun")),
+        tides=bool(data.get("tides")),
+        moon=bool(data.get("moon")),
     )
     return web.json_response(controller.status())
 
@@ -215,7 +218,12 @@ async def worldclock(request: web.Request) -> web.Response:
     places = data.get("places")
     if not isinstance(places, (str, list)):
         raise ValueError("Give the places to show the time for.")
-    await controller.start_world_clock(places, _style(data))
+    await controller.start_world_clock(
+        places,
+        _style(data),
+        columns=bool(data.get("columns")),
+        dwell=_number(data, "seconds", DEFAULT_DWELL),
+    )
     return web.json_response(controller.status())
 
 

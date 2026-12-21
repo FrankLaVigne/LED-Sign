@@ -21,9 +21,9 @@ Then open <http://127.0.0.1:8000>. The page has a live preview of the sign and o
 | Tab | What it shows |
 |---|---|
 | Message | Text and emoji, in any colour. "More emoji…" opens a searchable picker with every emoji your computer can draw, including flags and skin tones. Text that fits stays still on one or two lines; longer text scrolls left. |
-| Clock | The time and date, or a world clock that scrolls the time in the cities you list. |
+| Clock | The time and date, or a world clock for the cities you list: up to three side by side per screen, a city by itself with its date, or all of them scrolling. |
 | Stocks | A scrolling ticker: price and the day's change in green or red. |
-| Weather | An icon, the temperature, and today's high and low, for one or more towns or postal codes. Optional extra pages show the next 24 hours and a 3-day outlook, and it can take turns with the clock. |
+| Weather | An icon, the temperature, and today's high and low, for one or more towns or postal codes. Optional extra pages show the next 24 hours, a 3-day outlook, sunrise and sunset, high and low tide (United States coasts) and the phase of the moon, and it can take turns with the clock. |
 | Countdown | The number of days left until a date. |
 | Loop | Your own list of pages (messages, clock, weather, countdown, stocks, world clock) that take turns, each for the number of seconds you choose. |
 
@@ -31,7 +31,7 @@ Everything except a plain message keeps itself up to date for as long as the web
 
 By default only this computer can open the page. `uv run sign-web --host 0.0.0.0` lets other devices on your network use it, such as a phone. There is no password, so anyone on that network can then change the sign.
 
-The emoji list in `src/led_sign/emoji_data.json` is built from Unicode's `emoji-test.txt` (Unicode License v3) by `tools/build_emoji_data.py`. Stock prices come from Yahoo Finance's unofficial chart endpoint and can be delayed. Weather and place lookups come from [Open-Meteo](https://open-meteo.com/). Neither needs an account or a key.
+The emoji list in `src/led_sign/emoji_data.json` is built from Unicode's `emoji-test.txt` (Unicode License v3) by `tools/build_emoji_data.py`. Stock prices come from Yahoo Finance's unofficial chart endpoint and can be delayed. Weather and place lookups come from [Open-Meteo](https://open-meteo.com/). Tide times come from [NOAA](https://tidesandcurrents.noaa.gov/), which covers United States coasts only; the nearest station within 80 km is used. The phase of the moon is worked out on your computer from the average length of the lunar cycle, so the date of the next full or new moon can be a day out. None of these needs an account or a key.
 
 ## Command line
 
@@ -43,10 +43,12 @@ uv run sign "Line one\nLine two"            # two lines
 uv run sign "I ❤️ bacon 🐷"                 # emoji are drawn in colour
 uv run sign "Now {red}half price{}"        # colour part of the text
 uv run sign --clock                        # time and date
-uv run sign --world-clock "UTC; DC; Tokyo" # times around the world
+uv run sign --world-clock "UTC; DC; Tokyo" # times around the world, scrolling
+uv run sign --world-clock "UTC; DC; Tokyo" --columns   # side by side, standing still
 uv run sign --stocks "AAPL, MSFT"          # stock ticker
 uv run sign --weather "Baltimore; 90210" --with-clock
 uv run sign --weather Baltimore --forecast --outlook   # add next 24 hours and 3 days
+uv run sign --weather Baltimore --sun --tides --moon   # add sunrise, tides and the moon
 uv run sign --countdown 2027-01-01 --label "New Year"
 uv run sign --preview out.png "Hi"         # draw to a file instead of the sign
 uv run sign --scan                         # list the signs in range

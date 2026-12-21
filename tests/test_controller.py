@@ -262,3 +262,92 @@ def test_weather_can_add_forecast_and_outlook_pages(monkeypatch):
     assert any("Baltimore 24h" in text and "Rain 80%" in text for text in seen)
     assert any("{col}" in text for text in seen)
     assert "{col}" in outlook["text"]
+
+
+def test_world_clock_in_columns_stands_still_and_takes_turns(monkeypatch):
+    zones = {"Frankfurt am Main": "Europe/Berlin", "San Francisco": "America/Los_Angeles"}
+
+    async def find_clock_place(session, query):
+        return sources.ClockPlace(query, zones.get(query, "UTC"))
+
+    monkeypatch.setattr(sources, "find_clock_place", find_clock_place)
+    monkeypatch.setattr(ctl, "MIN_DWELL", 0.01)
+
+    async def go():
+        c = make()
+        await c.start_world_clock(
+            "UTC; Frankfurt am Main; San Francisco; Tel Aviv; Tokyo", columns=True, dwell=0.01
+        )
+        first = c.status()
+        await asyncio.sleep(0.1)
+        seen_two = len(fakes.FakeSign.sent) >= 2
+        await c.start_world_clock("San Francisco\nUTC; Tokyo", columns=True)
+        alone = c.status()
+        await c.start_world_clock("UTC; Tokyo")
+        scrolling = c.status()
+        await c.close()
+        return first, seen_two, scrolling, alone
+
+    first, seen_two, scrolling, alone = run(go())
+    assert first["pages"] == 2 and seen_two
+    assert not first["scrolling"]
+    assert first["text"].count("{col}") == 2
+    assert alone["pages"] == 2
+    assert alone["text"].startswith("{#55aaff}San Francisco{} ") and "{col}" not in alone["text"]
+    assert "Frankfurt am Main" not in first["text"]  # shortened to fit its column
+    assert "Frankfurt am Main" in first["detail"]
+    assert scrolling["scrolling"] and scrolling["pages"] == 1
+
+
+def test_weather_can_add_sun_tides_and_moon(monkeypatch):
+    place = sources.Place("Baltimore", 39.29, -76.61, "America/New_York")
+    station = sources.TideStation("1", "Fort McHenry", 39.27, -76.58)
+    calls = []
+
+    async def find_place(session, query):
+        return place
+
+    async def fetch_weather(session, place, unit):
+        return sources.Weather("Baltimore", 40, 50, 30, 3, True, unit)
+
+    async def fetch_sun(session, place):
+        return sources.Sun("Baltimore", datetime(2026, 12, 20, 7, 22), datetime(2026, 12, 20, 16, 46))
+
+    async def find_tide_station(session, place):
+        calls.append("station")
+        return station
+
+    async def fetch_tides(session, station, start):
+        return [
+            sources.Tide(datetime(2999, 1, 1, 3, 5), True),
+            sources.Tide(datetime(2999, 1, 1, 9, 13), False),
+        ]
+
+    for name, fake in (("find_place", find_place), ("fetch_weather", fetch_weather),
+                       ("fetch_sun", fetch_sun), ("find_tide_station", find_tide_station),
+                       ("fetch_tides", fetch_tides)):
+        monkeypatch.setattr(sources, name, fake)
+    monkeypatch.setattr(ctl, "MIN_DWELL", 0.01)
+
+    async def go():
+        c = make()
+        await c.start_weather("Baltimore", sun=True, tides=True, moon=True, dwell=0.01)
+        first = c.status()
+        seen = set()
+        for _ in range(60):
+            await asyncio.sleep(0.01)
+            seen.add(c.status()["text"])
+        await c.start_loop([{"type": "moon"}, {"type": "weather", "place": "x", "view": "tides"},
+                            {"type": "weather", "place": "x", "view": "sun"}])
+        loop = c.status()
+        await c.close()
+        return first, seen, loop
+
+    first, seen, loop = run(go())
+    assert first["pages"] == 4
+    assert "sun and tides and moon" in first["detail"]
+    assert any(text.startswith("{icon:\U0001F305}Baltimore sun\n") and "7:22a" in text and "4:46p" in text for text in seen)
+    assert any("Baltimore tide" in text and "H 3:05a" in text and "L 9:13a" in text for text in seen)
+    assert any("moon" in text.lower() or "crescent" in text or "gibbous" in text or "quarter" in text for text in seen)
+    assert loop["pages"] == 3
+    assert calls == ["station", "station"]  # looked up when starting, not on every refresh

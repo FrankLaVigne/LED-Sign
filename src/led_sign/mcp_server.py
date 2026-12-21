@@ -120,11 +120,16 @@ async def show_weather(
     refresh_minutes: float = 15,
     forecast: bool = False,
     outlook: bool = False,
+    sun: bool = False,
+    tides: bool = False,
+    moon: bool = False,
 ) -> str:
     """Show the current weather with an icon and today's high and low.
 
     forecast adds a page for the next 24 hours and outlook a page for the
-    next three days, after each place's current weather.
+    next three days, after each place's current weather. sun adds sunrise
+    and sunset, tides the next high and low tide (United States coasts only,
+    from NOAA), and moon one page with the moon's phase.
 
     locations are towns or postal codes, such as ["Baltimore, Maryland",
     "90210"]. Several places are shown in turn. unit is "F" or "C".
@@ -136,6 +141,9 @@ async def show_weather(
         "with_clock": with_clock,
         "forecast": forecast,
         "outlook": outlook,
+        "sun": sun,
+        "tides": tides,
+        "moon": moon,
         "refresh_minutes": refresh_minutes,
         **_style("white", "black"),
     }
@@ -143,13 +151,26 @@ async def show_weather(
 
 
 @server.tool()
-async def show_world_clock(places: list[str], speed: int = 225) -> str:
-    """Scroll the current time in several places, updated every minute.
+async def show_world_clock(
+    places: list[str], speed: int = 225, columns: bool = False, seconds: float = 15
+) -> str:
+    """Show the current time in several places, updated every minute.
+
+    By default the times scroll past on one line. With columns they stand
+    still, three places side by side, and when there are more than three the
+    pages take turns, each staying `seconds`. To choose who shares a page,
+    give one string per page, such as ["DC", "UTC; London; Tokyo"]; a place
+    alone on its page is shown large with its date.
 
     places are city names, postal codes or zone names such as
     ["DC", "London", "Asia/Tokyo"].
     """
-    body = {"places": places, **_style("white", "black", "scroll", speed)}
+    body = {
+        "places": places,
+        "columns": columns,
+        "seconds": seconds,
+        **_style("white", "black", "scroll", speed),
+    }
     return _summary(await _call("POST", "/api/worldclock", body))
 
 
@@ -174,7 +195,9 @@ async def show_loop(items: list[dict], seconds: float = 15) -> str:
     {"type": "message", "text": "...", "color": "white"},
     {"type": "clock"},
     {"type": "weather", "place": "Baltimore", "unit": "F", "view": "now"}
-      (view is "now", "next24" for the next 24 hours, or "outlook" for 3 days),
+      (view is "now", "next24" for the next 24 hours, "outlook" for 3 days,
+      "sun" for sunrise and sunset, or "tides" for United States coasts),
+    {"type": "moon"},
     {"type": "countdown", "date": "YYYY-MM-DD", "label": "..."},
     {"type": "stocks", "symbols": "AAPL, MSFT"},
     {"type": "worldclock", "places": "UTC; London"}.

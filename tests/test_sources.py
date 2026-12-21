@@ -105,3 +105,82 @@ def test_columns_that_do_not_fit_scroll_instead():
     assert render.render_text(long, 144, 24).scroll
     with pytest.raises(render.TextDoesNotFit):
         render.render_text(long, 144, 24, layout="static")
+
+
+def test_world_clock_pages():
+    names = ["UTC", "DC", "London", "Tokyo"]
+    zones = ["UTC", "America/New_York", "Europe/London", "Asia/Tokyo"]
+    places = [sources.ClockPlace(n, z) for n, z in zip(names, zones)]
+    now = datetime(2026, 12, 21, 0, 5, tzinfo=timezone.utc)
+    pages = sources.world_clock_columns([places[1:2], [places[0], *places[2:]]], now)
+    assert pages == [
+        "{#55aaff}DC{} 7:05 PM\nSun Dec 20",
+        "{#55aaff}UTC{}\n12:05 AM{col}{#55aaff}London{}\n12:05 AM{col}{#55aaff}Tokyo{}\n9:05 AM",
+    ]
+    for page in pages:
+        assert not render.render_text(page, 144, 24).scroll
+
+
+def test_places_are_shared_out_evenly_or_grouped_by_line():
+    assert [len(p) for p in sources.share_out(list(range(7)))] == [3, 2, 2]
+    assert [len(p) for p in sources.share_out(list(range(4)))] == [2, 2]
+    assert [len(p) for p in sources.share_out(list(range(3)))] == [3]
+    assert sources.share_out([]) == []
+    assert sources.parse_place_groups("a; b; c; d") == [["a", "b"], ["c", "d"]]
+    assert sources.parse_place_groups("DC\nUTC; London; Tokyo\n\nNYC") == [
+        ["DC"], ["UTC", "London", "Tokyo"], ["NYC"]
+    ]
+    assert sources.parse_place_groups(["DC", "UTC; London"]) == [["DC"], ["UTC", "London"]]
+    assert sources.parse_place_groups("a\nb; c; d; e") == [["a"], ["b", "c"], ["d", "e"]]
+    with pytest.raises(ValueError):
+        sources.parse_place_groups(" \n ; ")
+    with pytest.raises(ValueError):
+        sources.parse_place_groups("; ".join(["x"] * 16))
+
+
+def test_short_place_names():
+    assert sources.short_place_names("Frankfurt am Main")[:2] == ["Frankfurt am Main", "Frankfurt"]
+    assert "SF" in sources.short_place_names("San Francisco")
+    assert sources.short_place_names("UTC")[0] == "UTC"
+
+
+def test_moon_phase_matches_known_moons():
+    def at(text):
+        return sources.moon_phase(datetime.fromisoformat(text).replace(tzinfo=timezone.utc))
+
+    eclipse = at("2024-04-08 18:20")  # a solar eclipse, so a new moon
+    assert (eclipse.name, eclipse.lit, eclipse.next_name) == ("New moon", 0, "Full")
+    full = at("2025-03-14 06:55")  # a lunar eclipse, so a full moon
+    assert (full.name, full.lit, full.next_name) == ("Full moon", 100, "New")
+    waxing = at("2026-12-21 00:00")
+    assert waxing.name == "Waxing gibbous" and waxing.next_name == "Full"
+    assert str(waxing.next_date) == "2026-12-24"
+    text = sources.moon_text(waxing)
+    assert text.startswith("{icon:\U0001F314}Waxing gibbous\n") and text.endswith("{#55aaff}Full Dec 24{}")
+    assert not render.render_text(text, 144, 24).scroll
+
+
+def test_tide_text_shows_the_next_high_and_low_in_order():
+    tides = [
+        sources.Tide(datetime(2026, 12, 20, 2, 6), True),
+        sources.Tide(datetime(2026, 12, 20, 8, 21), False),
+        sources.Tide(datetime(2026, 12, 20, 15, 18), True),
+        sources.Tide(datetime(2026, 12, 20, 22, 30), False),
+    ]
+    assert sources.tide_text("Baltimore", tides, datetime(2026, 12, 20, 9, 0)) == (
+        "{icon:\U0001F30A}Baltimore tide\n{#ff8800}H 3:18p{} {#55aaff}L 10:30p{}"
+    )
+    assert sources.tide_text("B", tides, datetime(2026, 12, 20, 16, 0)).endswith("\n{#55aaff}L 10:30p{}")
+    with pytest.raises(sources.SourceError):
+        sources.tide_text("B", tides, datetime(2026, 12, 21))
+
+
+def test_sun_text_fits():
+    sun = sources.Sun("San Francisco", datetime(2026, 12, 20, 7, 20), datetime(2026, 12, 20, 16, 53))
+    text = sources.sun_text(sun)
+    assert "{#ff8800}7:20a{} - {#55aaff}4:53p{}" in text
+    assert not render.render_text(text, 144, 24).scroll
+
+
+def test_distance():
+    assert 55 < sources._distance_km(39.29, -76.61, 38.90, -77.04) < 60  # Baltimore to DC

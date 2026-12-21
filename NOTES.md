@@ -69,6 +69,10 @@ General method if we have to capture traffic ourselves: turn on the phone's Blue
 - Apple stores "facing right" people as a glyph with no picture, named like the usual glyph plus `.u27A1`; the renderer mirrors the usual one.
 - Text uses Arial Bold, which covers Latin with accents, Greek and Cyrillic. It has no Chinese, Japanese, Korean, Hindi or Thai, which come out as empty boxes. Hebrew and Arabic letters exist but are drawn left to right and unjoined, so they read wrongly. Not fixed yet.
 
+## Tides, sun and moon (2026-12-20)
+- NOAA CO-OPS needs no key. `mdapi/prod/webapi/stations.json?type=tidepredictions` lists about 3,500 stations (2 MB, fetched once per run); `api/prod/datagetter?product=predictions&interval=hilo` gives high and low times. `date=today` ignores `range`, so `begin_date` with `range=72` is used. Times are asked for in station local time (`lst_ldt`) and compared with the clock in the place's time zone.
+- The moon's phase uses the mean synodic month from the new moon of 2000-01-06 18:14 UTC. It matched the 2024-04-08 new moon, the 2025-03-14 full moon and the 2026-12-24 full moon, but the true moon can differ from the mean by about half a day.
+
 ## Hardware gap
 - This VM (Hyper-V) has **no Bluetooth adapter**: `/sys/class/bluetooth` doesn't exist.
 - Options:

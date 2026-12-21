@@ -14,6 +14,7 @@ import random
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from typing import Awaitable, Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import aiohttp
 from bleak.exc import BleakError
@@ -43,7 +44,8 @@ DEFAULT_WEATHER_REFRESH = 900.0
 
 MODES = ("idle", "message", "clock", "worldclock", "stocks", "weather", "countdown", "loop")
 MAX_LOOP_ITEMS = 12
-WEATHER_VIEWS = ("now", "next24", "outlook")
+CLOCK_COLUMNS = 3  # places side by side on one world clock page
+WEATHER_VIEWS = ("now", "next24", "outlook", "sun", "tides")
 MAX_DWELL = 3600.0
 MAX_LABEL_LENGTH = 60
 
@@ -452,21 +454,63 @@ class SignController:
         await self._run_mode("clock", "", style, make_pages, self._until_next_minute)
 
     async def start_world_clock(
-        self, places: str | list[str], style: Style = Style()
+        self,
+        places: str | list[str],
+        style: Style = Style(),
+        *,
+        columns: bool = False,
+        dwell: float = DEFAULT_DWELL,
     ) -> None:
-        wanted = sources.parse_places(places)
-        found = [await sources.find_clock_place(self._http(), place) for place in wanted]
+        """Show the time in several places.
+
+        They scroll past on one line, or with ``columns`` stand still, up to
+        three to a page, with the pages taking turns. Each line of ``places``
+        is then one page, and a place on a line by itself also gets its date.
+        """
+        groups = sources.parse_place_groups(places, CLOCK_COLUMNS)
+        pages = [
+            [await sources.find_clock_place(self._http(), place) for place in group]
+            for group in groups
+        ]
+        found = [place for page in pages for place in page]
+        detail = ", ".join(place.label for place in found)
+        if columns:
+            pages = [
+                [self._fit_clock_place(place, len(page)) for place in page] if len(page) > 1 else page
+                for page in pages
+            ]
 
         async def make_pages() -> list[str]:
-            return [sources.world_clock_text(found, datetime.now(timezone.utc))]
+            now = datetime.now(timezone.utc)
+            if columns:
+                return sources.world_clock_columns(pages, now)
+            return [sources.world_clock_text(found, now)]
 
         await self._run_mode(
             "worldclock",
-            ", ".join(place.label for place in found),
-            replace(style, layout="scroll"),
+            detail,
+            replace(style, layout="auto" if columns else "scroll"),
             make_pages,
             self._until_next_minute,
+            dwell,
         )
+
+    def _fit_clock_place(self, place: sources.ClockPlace, columns: int) -> sources.ClockPlace:
+        """Shorten the place's name until it fits its column of the world clock."""
+        width, height = self.size
+        for name in sources.short_place_names(place.label):
+            try:
+                # "12:00 AM" is as wide as a time gets.
+                render.render_text(
+                    f"{name}\n12:00 AM",
+                    width // columns - render.COLUMN_GAP,
+                    height,
+                    layout="static",
+                )
+            except render.TextDoesNotFit:
+                continue
+            return replace(place, label=name)
+        return place
 
     async def start_stocks(
         self,
@@ -500,25 +544,35 @@ class SignController:
         dwell: float = DEFAULT_DWELL,
         forecast: bool = False,
         outlook: bool = False,
+        sun: bool = False,
+        tides: bool = False,
+        moon: bool = False,
     ) -> None:
         """Show the weather for one or more places, one page each.
 
-        ``forecast`` adds a page for each place's next 24 hours, ``outlook``
-        one for its next three days, and ``with_clock`` a page with the time
-        and date.
+        Each of these adds a page per place: ``forecast`` its next 24 hours,
+        ``outlook`` its next three days, ``sun`` its sunrise and sunset, and
+        ``tides`` its next high and low tide (United States coasts only).
+        ``moon`` adds one page with the moon's phase and ``with_clock`` one
+        with the time and date.
         """
         if unit.upper() not in ("F", "C"):
             raise ValueError("The temperature unit must be F or C.")
         refresh = max(MIN_REFRESH, float(refresh))
         wanted = sources.parse_places(locations)
         places = [await sources.find_place(self._http(), place) for place in wanted]
+        stations = (
+            [await sources.find_tide_station(self._http(), place) for place in places]
+            if tides
+            else []
+        )
         cache: dict = {"pages": [], "at": 0.0}
 
         async def make_pages() -> list[str | Page]:
             now = asyncio.get_running_loop().time()
             if not cache["pages"] or now - cache["at"] >= refresh:
                 pages = []
-                for place in places:
+                for number, place in enumerate(places):
                     pages.append(
                         sources.weather_text(
                             await sources.fetch_weather(self._http(), place, unit)
@@ -530,6 +584,12 @@ class SignController:
                             pages.append(sources.next_day_text(ahead))
                         if outlook:
                             pages.append(Page(sources.outlook_text(ahead), layout="auto"))
+                    if sun:
+                        pages.append(sources.sun_text(await sources.fetch_sun(self._http(), place)))
+                    if tides:
+                        pages.append(await self._tide_page(place, stations[number]))
+                if moon:
+                    pages.append(sources.moon_text(sources.moon_phase(datetime.now(timezone.utc))))
                 cache["pages"] = pages
                 cache["at"] = now
             clock = [clock_text(DEFAULT_CLOCK_FORMAT, datetime.now())] if with_clock else []
@@ -539,12 +599,32 @@ class SignController:
         # stays right; the forecast itself is only fetched every ``refresh``.
         wait = self._until_next_minute if with_clock else (lambda: refresh)
         detail = ", ".join(place.label or place.name for place in places)
-        extras = [name for name, on in (("next 24 hours", forecast), ("3-day outlook", outlook)) if on]
+        extras = [
+            name
+            for name, on in (
+                ("next 24 hours", forecast),
+                ("3-day outlook", outlook),
+                ("sun", sun),
+                ("tides", tides),
+                ("moon", moon),
+            )
+            if on
+        ]
         if extras:
             detail += " with " + " and ".join(extras)
         if with_clock:
             detail = "clock and " + detail
         await self._run_mode("weather", detail, style, make_pages, wait, dwell)
+
+    async def _tide_page(self, place: sources.Place, station: sources.TideStation) -> str:
+        """The next high and low tide near a place, as text for the sign."""
+        try:
+            zone = ZoneInfo(place.timezone) if place.timezone else None
+        except (ZoneInfoNotFoundError, ValueError):
+            zone = None
+        now = datetime.now(zone).replace(tzinfo=None)  # NOAA answers in local time
+        found = await sources.fetch_tides(self._http(), station, now.date())
+        return sources.tide_text(place.label or place.name, found, now)
 
     async def start_countdown(
         self, target: date | str, label: str = "", style: Style = Style()
@@ -633,6 +713,17 @@ class SignController:
                 )
 
             return clock
+        if kind == "moon":
+
+            async def moon() -> Page:
+                return Page(
+                    sources.moon_text(sources.moon_phase(datetime.now(timezone.utc))),
+                    color,
+                    None,
+                    seconds,
+                )
+
+            return moon
         if kind == "countdown":
             target = parse_date(str(item.get("date") or ""))
             label = " ".join(str(item.get("label") or "").split())[:MAX_LABEL_LENGTH]
@@ -649,8 +740,15 @@ class SignController:
             if view not in WEATHER_VIEWS:
                 raise ValueError(f"A weather page's view must be one of {WEATHER_VIEWS}.")
             place = await sources.find_place(self._http(), str(item.get("place") or ""))
+            station = (
+                await sources.find_tide_station(self._http(), place) if view == "tides" else None
+            )
 
             async def weather() -> str:
+                if view == "sun":
+                    return sources.sun_text(await sources.fetch_sun(self._http(), place))
+                if view == "tides":
+                    return await self._tide_page(place, station)
                 if view == "now":
                     return sources.weather_text(
                         await sources.fetch_weather(self._http(), place, unit)
