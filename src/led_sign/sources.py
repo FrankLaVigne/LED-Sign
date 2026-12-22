@@ -139,6 +139,52 @@ def ticker_text(quotes: list[Quote]) -> str:
     return "    ".join(parts)
 
 
+# --- quote of the day -------------------------------------------------------
+
+ZENQUOTES_URL = "https://zenquotes.io/api/today"
+FAVQS_URL = "https://favqs.com/api/qotd"
+MAX_QUOTE_LENGTH = 300
+
+
+@dataclass(frozen=True)
+class DailyQuote:
+    text: str
+    author: str
+
+
+def _daily_quote(text, author) -> DailyQuote:
+    text = _clean(str(text or "")).strip("\"\u201c\u201d ")
+    if not text:
+        raise SourceError("the answer had no quote in it")
+    return DailyQuote(_shorten(text, MAX_QUOTE_LENGTH), _clean(str(author or "")))
+
+
+async def fetch_daily_quote(session: aiohttp.ClientSession) -> DailyQuote:
+    """Today's quote from ZenQuotes, or from FavQs if that fails."""
+    try:
+        data = await _get_json(session, ZENQUOTES_URL)
+        return _daily_quote(data[0]["q"], data[0].get("a"))
+    except (SourceError, KeyError, IndexError, TypeError, AttributeError):
+        pass
+    try:
+        data = await _get_json(session, FAVQS_URL)
+        return _daily_quote(data["quote"]["body"], data["quote"].get("author"))
+    except SourceError as err:
+        raise SourceError(f"No quote of the day: {err}.") from err
+    except (KeyError, IndexError, TypeError, AttributeError) as err:
+        raise SourceError("No quote of the day could be fetched.") from err
+
+
+def quote_author_text(item: DailyQuote) -> str:
+    """Who said it, in colour; empty when the quote names nobody."""
+    return f"{{{WARM}}}- {item.author}{{}}" if item.author else ""
+
+
+def quote_text(item: DailyQuote) -> str:
+    """The quote in quotation marks, then who said it in colour."""
+    return f'"{item.text}" {quote_author_text(item)}'.rstrip()
+
+
 # --- holidays ---------------------------------------------------------------
 
 # (month, day) -> emoji, for holidays that fall on the same date every year.

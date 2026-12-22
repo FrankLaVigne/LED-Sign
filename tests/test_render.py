@@ -190,3 +190,15 @@ def test_twoline_layout_scrolls_long_text_on_two_lines():
     # Text that fits stays still, and one long word cannot be split.
     assert not render.render_text("Hello", 144, 24, layout="twoline").scroll
     assert len(render.render_text("W" * 60, 144, 24, layout="twoline").lines) == 1
+
+
+def test_split_screens_makes_still_two_line_screens():
+    text = "{#ff8800}BBC{} City council approves the new harbor bridge after a decade of debate"
+    screens = render.split_screens(text, 144, 24)
+    assert len(screens) >= 2
+    assert " ".join(render.strip_colours(s).replace("\n", " ") for s in screens) == render.strip_colours(text)
+    for screen in screens:
+        assert screen.count("\n") <= 1
+        assert not render.render_text(screen, 144, 24).scroll
+    assert render.split_screens("Hi there", 144, 24) == ["Hi there"]
+    assert render.split_screens("W" * 80, 144, 24) == ["W" * 80]

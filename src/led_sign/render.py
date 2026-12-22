@@ -555,6 +555,32 @@ def _draw_scroll(
     return image.convert("RGB"), size
 
 
+def split_screens(
+    text: str, width: int, height: int, font_path: str | None = None
+) -> list[str]:
+    """Break long text into still screens of two lines each.
+
+    The letters are as large as two lines allow. Returns the text of each
+    screen, with a line break between its lines; text with a word too wide
+    for the sign comes back whole.
+    """
+    text = " ".join(text.split())
+    words = text.split()
+    if not words:
+        return [text]
+    if font_path is None:
+        font_path = default_font_path()
+    white = (255, 255, 255)
+    band = _band(height, 2)
+    for size in range(MAX_FONT_SIZE, MIN_FONT_SIZE - 1, -1):
+        if _line_image(text, font_path, size, white).height <= band:
+            break
+    lines = _wrap(words, font_path, size, white, width, len(words))
+    if lines is None:
+        return [text]
+    return ["\n".join(lines[index : index + 2]) for index in range(0, len(lines), 2)]
+
+
 def _split_in_two(text: str) -> list[str]:
     """Break the text at the space that makes its two lines closest in length."""
     words = text.split()

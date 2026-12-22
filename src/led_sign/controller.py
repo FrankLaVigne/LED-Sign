@@ -43,9 +43,12 @@ MIN_REFRESH = 60.0
 DEFAULT_STOCK_REFRESH = 300.0
 DEFAULT_WEATHER_REFRESH = 900.0
 DEFAULT_NEWS_REFRESH = 600.0
+QUOTE_REFRESH = 3600.0  # the quote changes once a day
+QUOTE_VIEWS = ("screens", "twoline", "scroll")
+DEFAULT_QUOTE_DWELL = 8.0
 DEFAULT_NEWS_DWELL = 20.0  # a headline usually scrolls, so it needs longer than a still page
 
-MODES = ("idle", "message", "clock", "worldclock", "stocks", "weather", "news", "countdown", "loop")
+MODES = ("idle", "message", "clock", "worldclock", "stocks", "weather", "news", "quote", "countdown", "loop")
 MAX_LOOP_ITEMS = 12
 CLOCK_COLUMNS = 3  # places side by side on one world clock page
 WEATHER_VIEWS = ("now", "next24", "outlook", "sun", "tides")
@@ -686,6 +689,7 @@ class SignController:
         skip: str | list[str] | None = None,
         ticker: bool = False,
         two_lines: bool = False,
+        screens: bool = False,
         show_source: bool = True,
         dwell: float = DEFAULT_NEWS_DWELL,
         refresh: float = DEFAULT_NEWS_REFRESH,
@@ -695,6 +699,9 @@ class SignController:
         Each headline gets the sign to itself in turn, or with ``ticker``
         they all scroll past on one line. With ``two_lines`` a headline
         that is taking its turn is split over two lines of smaller letters.
+        With ``screens`` nothing scrolls: a headline fills the sign with two
+        lines, and one too long for that continues on the next screen, each
+        screen staying ``dwell`` seconds.
         ``only`` and ``skip`` are words to keep or drop headlines by.
         """
         wanted = sources.parse_feeds(feeds)
@@ -702,6 +709,8 @@ class SignController:
         only_words = sources.parse_words(only)
         skip_words = sources.parse_words(skip)
         refresh = max(MIN_REFRESH, float(refresh))
+        if sum((bool(ticker), bool(two_lines), bool(screens))) > 1:
+            raise ValueError("Choose one of ticker, two_lines and screens.")
         style = replace(
             style, layout="scroll" if ticker else "twoline" if two_lines else "auto"
         )
@@ -713,6 +722,13 @@ class SignController:
             if ticker:
                 return [self._news_ticker(headlines, show_source)]
             pages = [sources.headline_text(item, show_source) for item in headlines]
+            if screens:
+                width, height = self.size
+                pages = [
+                    part
+                    for page in pages
+                    for part in render.split_screens(page, width, height, style.font_path)
+                ]
             pages = [page for page in pages if self._drawable(page, style)]
             if not pages:
                 raise sources.SourceError("The headlines are too long to show.")
@@ -722,6 +738,35 @@ class SignController:
             feed.name or urlsplit(feed.url).hostname or feed.url for feed in wanted
         )
         await self._run_mode("news", detail, style, make_pages, lambda: refresh, dwell)
+
+    async def start_quote(
+        self,
+        style: Style = Style(),
+        *,
+        view: str = "screens",
+        dwell: float = DEFAULT_QUOTE_DWELL,
+    ) -> None:
+        """Show the quote of the day and who said it.
+
+        ``view`` is "screens" (still, two lines filling the sign, a long
+        quote continuing on the next screen), "twoline" (still if it fits,
+        otherwise two lines that scroll) or "scroll" (one line).
+        """
+        if view not in QUOTE_VIEWS:
+            raise ValueError(f"The quote's view must be one of {', '.join(QUOTE_VIEWS)}.")
+        style = replace(style, layout={"screens": "auto", "twoline": "twoline", "scroll": "scroll"}[view])
+
+        async def make_pages() -> list[str]:
+            found = await sources.fetch_daily_quote(self._http())
+            if view != "screens":
+                return [sources.quote_text(found)]
+            width, height = self.size
+            pages = render.split_screens(f'"{found.text}"', width, height, style.font_path)
+            # The name gets a screen to itself, so it is never cut in two.
+            author = sources.quote_author_text(found)
+            return [*pages, author] if author else pages
+
+        await self._run_mode("quote", "", style, make_pages, lambda: QUOTE_REFRESH, dwell)
 
     async def start_countdown(
         self, target: date | str, label: str = "", style: Style = Style()
@@ -746,7 +791,7 @@ class SignController:
         """Take turns between any mix of pages.
 
         Each item is a dict with a ``type`` (message, clock, weather,
-        countdown, stocks, news or worldclock), that type's own fields, and
+        countdown, stocks, news, quote or worldclock), that type's own fields, and
         optionally ``seconds`` for how long it stays.
         """
         if not isinstance(items, list) or not items:
@@ -810,6 +855,12 @@ class SignController:
                 )
 
             return clock
+        if kind == "quote":
+
+            async def quote() -> str:
+                return sources.quote_text(await sources.fetch_daily_quote(self._http()))
+
+            return cached(quote, QUOTE_REFRESH, "twoline")
         if kind == "moon":
 
             async def moon() -> Page:

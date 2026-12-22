@@ -376,6 +376,10 @@ def test_news_gives_each_headline_a_turn_or_scrolls_them_all(monkeypatch):
             ticker = (sign.pages, sign.text, sign.scrolling)
             await sign.start_news("BBC", two_lines=True)
             assert sign.style.layout == "twoline"
+            await sign.start_news("BBC", screens=True)
+            assert sign.pages == 2 and not sign.scrolling and "\n" not in sign.text
+            with pytest.raises(ValueError):
+                await sign.start_news("BBC", screens=True, ticker=True)
             with pytest.raises(ValueError):
                 await sign.start_news("BBC", count=99)
             with pytest.raises(ValueError):
@@ -399,3 +403,42 @@ def test_news_ticker_leaves_out_headlines_that_do_not_fit():
     text = sign._news_ticker(items, True)
     assert text.startswith("{#ff8800}Feed{} 0 ") and len(text) <= ctl.MAX_TEXT_LENGTH
     assert "11 long" not in text
+
+
+def test_quote_of_the_day_fills_still_screens_or_scrolls(monkeypatch):
+    long = sources.DailyQuote("We are made of star stuff, and the cosmos is within us all", "Carl Sagan")
+
+    async def fetch_daily_quote(_session):
+        return long
+
+    monkeypatch.setattr(sources, "fetch_daily_quote", fetch_daily_quote)
+
+    async def go():
+        sign = make()
+        try:
+            await sign.start_quote()
+            screens = (sign.mode, sign.pages, sign.scrolling, sign.text)
+            await sign.start_quote(view="scroll")
+            scroll = (sign.pages, sign.scrolling, sign.text)
+            with pytest.raises(ValueError):
+                await sign.start_quote(view="sideways")
+            await sign.start_loop([{"type": "quote"}])
+            return screens, scroll, sign.text
+        finally:
+            await sign.close()
+
+    screens, scroll, loop_text = run(go())
+    assert screens[0] == "quote" and screens[1] >= 2 and screens[2] is False
+    assert screens[3].startswith('"We are made')
+    assert scroll == (1, True, sources.quote_text(long))
+    assert scroll[2].endswith("{#ff8800}- Carl Sagan{}") and loop_text == scroll[2]
+
+
+def test_daily_quote_falls_back_to_the_second_service(monkeypatch):
+    async def get_json(_session, url, **_params):
+        if url == sources.ZENQUOTES_URL:
+            raise sources.SourceError("down")
+        return {"quote": {"body": "\u201cStay {curious}.\u201d", "author": "Someone"}}
+
+    monkeypatch.setattr(sources, "_get_json", get_json)
+    assert run(sources.fetch_daily_quote(None)) == sources.DailyQuote("Stay (curious).", "Someone")

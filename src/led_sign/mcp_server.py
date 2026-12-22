@@ -159,6 +159,7 @@ async def show_news(
     skip: list[str] | None = None,
     ticker: bool = False,
     two_lines: bool = False,
+    screens: bool = False,
     show_source: bool = True,
     seconds: float = 20,
     refresh_minutes: float = 10,
@@ -175,7 +176,10 @@ async def show_news(
     Each headline gets the sign for `seconds` in turn; with ticker they all
     scroll past on one line instead. two_lines splits each headline over
     two lines of smaller letters, so a long one gets past in less time; it
-    has no effect with ticker. show_source puts the feed's name in
+    scrolls. screens shows nothing moving: each headline fills the sign with
+    two still lines, a long one continuing on the next screen, and `seconds`
+    is then the time per screen (about 6 reads well). Use at most one of
+    ticker, two_lines and screens. show_source puts the feed's name in
     front of each headline.
     """
     body = {
@@ -185,12 +189,26 @@ async def show_news(
         "skip": skip or [],
         "ticker": ticker,
         "two_lines": two_lines,
+        "screens": screens,
         "show_source": show_source,
         "seconds": seconds,
         "refresh_minutes": refresh_minutes,
         **_style("white", "black", "auto", speed),
     }
     return _summary(await _call("POST", "/api/news", body))
+
+
+@server.tool()
+async def show_quote(view: str = "screens", seconds: float = 8, color: str = "white") -> str:
+    """Show the quote of the day and who said it; it changes each day.
+
+    view is "screens" (nothing moves: two lines fill the sign and a long
+    quote continues on the next screen, each staying `seconds`), "twoline"
+    (two lines that scroll together if the quote does not fit) or "scroll"
+    (one line).
+    """
+    body = {"view": view, "seconds": seconds, **_style(color, "black")}
+    return _summary(await _call("POST", "/api/quote", body))
 
 
 @server.tool()
@@ -241,6 +259,7 @@ async def show_loop(items: list[dict], seconds: float = 15) -> str:
       (view is "now", "next24" for the next 24 hours, "outlook" for 3 days,
       "sun" for sunrise and sunset, or "tides" for United States coasts),
     {"type": "moon"},
+    {"type": "quote"} (the quote of the day),
     {"type": "countdown", "date": "YYYY-MM-DD", "label": "..."},
     {"type": "stocks", "symbols": "AAPL, MSFT"},
     {"type": "news", "feeds": "BBC, NPR", "count": 3, "only": "", "skip": ""},
@@ -253,7 +272,7 @@ async def show_loop(items: list[dict], seconds: float = 15) -> str:
 
 @server.tool()
 async def stop_updates() -> str:
-    """Stop the clock, world clock, ticker, weather, news or countdown from updating.
+    """Stop the clock, world clock, ticker, weather, news, quote or countdown from updating.
 
     The sign keeps showing its last picture; this does not blank it.
     """

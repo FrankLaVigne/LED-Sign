@@ -117,6 +117,7 @@
     <button role="tab" data-tab="stocks" aria-selected="false">Stocks<span class="live"></span></button>
     <button role="tab" data-tab="weather" aria-selected="false">Weather<span class="live"></span></button>
     <button role="tab" data-tab="news" aria-selected="false">News<span class="live"></span></button>
+    <button role="tab" data-tab="quote" aria-selected="false">Quote<span class="live"></span></button>
     <button role="tab" data-tab="countdown" aria-selected="false">Countdown<span class="live"></span></button>
     <button role="tab" data-tab="loop" aria-selected="false">Loop<span class="live"></span></button>
   </div>
@@ -268,15 +269,33 @@
     <div class="seg" id="newsView">
       <button data-view="pages" aria-pressed="true">One at a time</button>
       <button data-view="twoline" aria-pressed="false">One at a time, two lines</button>
+      <button data-view="screens" aria-pressed="false">Whole screen, no scrolling</button>
       <button data-view="ticker" aria-pressed="false">All on one line</button>
     </div>
-    <div class="hint">One at a time gives each headline the sign to itself; a long one scrolls. Two lines uses smaller letters and splits each headline over two lines, so more of it is on the sign at once and it gets past in about a third of the time. All on one line scrolls them past like a ticker, and leaves out the last ones if they do not all fit.</div>
-    <label for="newsSeconds">Seconds per headline, when they take turns</label>
+    <div class="hint">One at a time gives each headline the sign to itself; a long one scrolls. Two lines uses smaller letters and splits each headline over two lines, so more of it is on the sign at once and it gets past in about a third of the time. Whole screen shows one story at a time with nothing moving: the headline fills the sign with two lines, and a long one carries on to a second or third screen. All on one line scrolls them past like a ticker, and leaves out the last ones if they do not all fit.</div>
+    <label for="newsSeconds">Seconds per headline, when they take turns (per screen in the whole-screen layout)</label>
     <input type="text" id="newsSeconds" inputmode="numeric" value="20" style="max-width:120px">
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:14px"><input type="checkbox" id="newsSource" checked style="width:17px;height:17px;accent-color:var(--accent)"> Show where each headline is from</label>
     <div class="actions">
       <button class="primary" data-start="news">Show the headlines</button>
       <span class="note" data-note="news"></span>
+    </div>
+  </section>
+
+  <section class="card" id="tab-quote" hidden>
+    <p class="note" style="margin-top:0">Shows the quote of the day and who said it. It changes once a day. Quotes are provided by <a href="https://zenquotes.io/" target="_blank" rel="noopener" style="color:var(--accent)">ZenQuotes API</a>, with FavQs as a stand-in if that is down.</p>
+    <div class="label">Layout</div>
+    <div class="seg" id="quoteView">
+      <button data-view="screens" aria-pressed="true">Whole screen, no scrolling</button>
+      <button data-view="twoline" aria-pressed="false">Two lines, scrolling</button>
+      <button data-view="scroll" aria-pressed="false">One line, scrolling</button>
+    </div>
+    <div class="hint">Whole screen fills the sign with two still lines; a long quote carries on to the next screen, and the name of who said it gets the last screen to itself. A short quote that fits stands still in every layout.</div>
+    <label for="quoteSeconds">Seconds per screen, in the whole-screen layout</label>
+    <input type="text" id="quoteSeconds" inputmode="numeric" value="8" style="max-width:120px">
+    <div class="actions">
+      <button class="primary" data-start="quote">Show the quote</button>
+      <span class="note" data-note="quote"></span>
     </div>
   </section>
 
@@ -296,6 +315,7 @@
         <option value="countdown">Countdown</option>
         <option value="stocks">Stock ticker</option>
         <option value="news">News headlines</option>
+        <option value="quote">Quote of the day</option>
         <option value="worldclock">World clock</option>
       </select>
       <button class="ghost" id="loopAddBtn">Add page</button>
@@ -336,9 +356,12 @@ const EMOJIS = ["🐶", "🐷", "❤️", "⭐", "🔥", "🎉", "☕", "🍕", 
 const SAMPLE_TICKER = "AAPL 337.76 {#00ff00}▲2.75%{}    MSFT 512.10 {#ff0000}▼0.42%{}";
 const SAMPLE_NEWS = "{#ff8800}BBC{} City council approves new harbor bridge     {#ff8800}NPR{} Storm expected to bring snow by Friday";
 const SAMPLE_HEADLINE = "{#ff8800}BBC{} City council approves new harbor bridge after a decade of debate";
+const SAMPLE_SCREEN = "{#ff8800}BBC{} City council\\napproves new harbor";
+const SAMPLE_QUOTE = "\"We are made of star stuff, and the cosmos is within us.\" {#ff8800}- Carl Sagan{}";
+const SAMPLE_QUOTE_SCREEN = "\"We are made of star\\nstuff, and the cosmos";
 const SAMPLE_WEATHER = "{icon:☀️}Baltimore 72°F\nClear {#ff8800}H75°{} {#55aaff}L58°{}";
 
-const state = { tab: "message", color: "#ffffff", layout: "auto", unit: "F", clockView: "columns", newsView: "pages", status: null };
+const state = { tab: "message", color: "#ffffff", layout: "auto", unit: "F", clockView: "columns", newsView: "pages", quoteView: "screens", status: null };
 
 // ---- LED preview -----------------------------------------------------
 const canvas = $("led");
@@ -414,8 +437,12 @@ function previewRequest() {
     return { label: "Preview", params: { ...plain, countdown: day, label: $("countLabel").value } };
   }
   const live = s && s.mode === state.tab && s.text;
+  if (state.tab === "quote") {
+    const layout = { screens: "auto", twoline: "twoline", scroll: "scroll" }[state.quoteView];
+    return { label: live ? "On the sign now" : "Example", params: { ...plain, layout: live ? s.style.layout : layout, text: live ? s.text : state.quoteView === "screens" ? SAMPLE_QUOTE_SCREEN : SAMPLE_QUOTE } };
+  }
   if (state.tab === "news") {
-    return { label: live ? "On the sign now" : "Example", params: { ...plain, layout: live ? s.style.layout : state.newsView === "twoline" ? "twoline" : "scroll", text: live ? s.text : state.newsView === "ticker" ? SAMPLE_NEWS : SAMPLE_HEADLINE } };
+    return { label: live ? "On the sign now" : "Example", params: { ...plain, layout: live ? s.style.layout : state.newsView === "twoline" ? "twoline" : state.newsView === "screens" ? "auto" : "scroll", text: live ? s.text : state.newsView === "ticker" ? SAMPLE_NEWS : state.newsView === "screens" ? SAMPLE_SCREEN : SAMPLE_HEADLINE } };
   }
   if (state.tab === "stocks") {
     return { label: live ? "On the sign now" : "Example", params: { ...plain, layout: "scroll", text: live ? s.text : SAMPLE_TICKER } };
@@ -479,7 +506,7 @@ async function run(button, note, work, done) {
   }
 }
 
-const MODE_NAMES = { idle: "Not updating", message: "Showing a message", clock: "Showing the clock", worldclock: "Showing the world clock", loop: "Running a loop", stocks: "Showing the stock ticker", weather: "Showing the weather", news: "Showing the news", countdown: "Showing a countdown" };
+const MODE_NAMES = { idle: "Not updating", message: "Showing a message", clock: "Showing the clock", worldclock: "Showing the world clock", loop: "Running a loop", stocks: "Showing the stock ticker", weather: "Showing the weather", news: "Showing the news", quote: "Showing the quote of the day", countdown: "Showing a countdown" };
 
 function applyStatus(s) {
   const changed = !state.status || state.status.text !== s.text || state.status.mode !== s.mode
@@ -491,7 +518,7 @@ function applyStatus(s) {
   $("nowMode").textContent = s.sent_at || s.mode !== "idle" ? MODE_NAMES[s.mode] || s.mode : "Nothing sent yet";
   $("nowDetail").textContent = [s.detail, s.pages > 1 && `${s.pages} pages in turn`, sent && `last sent ${sent}`].filter(Boolean).join(" · ");
   $("statusError").textContent = s.error || "";
-  $("stop").hidden = !["clock", "worldclock", "stocks", "weather", "news", "countdown", "loop"].includes(s.mode);
+  $("stop").hidden = !["clock", "worldclock", "stocks", "weather", "news", "quote", "countdown", "loop"].includes(s.mode);
   document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("running", b.dataset.tab === (s.mode === "worldclock" ? "clock" : s.mode) && s.mode !== "message"));
   if (changed && state.tab !== "message") schedulePreview();
 }
@@ -650,6 +677,13 @@ bindSegment("layout", "layout", "layout");
 bindSegment("unit", "unit", "unit");
 bindSegment("clockView", "clockView", "view");
 bindSegment("newsView", "newsView", "view");
+bindSegment("quoteView", "quoteView", "view");
+$("newsView").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
+  // A still screen is read much faster than a headline scrolls past.
+  const box = $("newsSeconds");
+  if (b.dataset.view === "screens" && box.value === "20") box.value = "6";
+  else if (b.dataset.view !== "screens" && box.value === "6") box.value = "20";
+}));
 
 $("speed").oninput = () => { $("speedValue").textContent = $("speed").value; if (frame) frame.speed = Number($("speed").value); };
 $("text").oninput = schedulePreview;
@@ -689,7 +723,8 @@ const STARTERS = {
   worldclock: () => post("/api/worldclock", { places: $("cities").value, columns: state.clockView === "columns", seconds: $("clockSeconds").value }),
   stocks: () => post("/api/stocks", { symbols: $("symbols").value, refresh_minutes: Number($("stockRefresh").value) }),
   weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked, forecast: $("withForecast").checked, outlook: $("withOutlook").checked, sun: $("withSun").checked, tides: $("withTides").checked, moon: $("withMoon").checked, seconds: $("weatherSeconds").value }),
-  news: () => post("/api/news", { feeds: $("feeds").value, count: $("newsCount").value, only: $("newsOnly").value, skip: $("newsSkip").value, ticker: state.newsView === "ticker", two_lines: state.newsView === "twoline", show_source: $("newsSource").checked, seconds: $("newsSeconds").value, refresh_minutes: Number($("newsRefresh").value) }),
+  news: () => post("/api/news", { feeds: $("feeds").value, count: $("newsCount").value, only: $("newsOnly").value, skip: $("newsSkip").value, ticker: state.newsView === "ticker", two_lines: state.newsView === "twoline", screens: state.newsView === "screens", show_source: $("newsSource").checked, seconds: $("newsSeconds").value, refresh_minutes: Number($("newsRefresh").value) }),
+  quote: () => post("/api/quote", { view: state.quoteView, seconds: $("quoteSeconds").value }),
   loop: () => post("/api/loop", { items: loopItems, seconds: $("loopSeconds").value }),
   countdown: () => post("/api/countdown", { date: $("countDate").value, label: $("countLabel").value }),
 };
@@ -719,10 +754,11 @@ const LOOP_FIELDS = {
   weather: [["place", "Town or postal code", "Baltimore"], ["unit", "F or C", "F"]],
   countdown: [["date", "Date (YYYY-MM-DD)", "2027-01-01"], ["label", "What is it?", "New Year"]],
   stocks: [["symbols", "Symbols", "AAPL, MSFT"]],
+  quote: [],
   news: [["feeds", "Feed names or one address", "BBC, NPR"], ["count", "How many headlines", "3"], ["only", "Only headlines that mention (optional)", "only about…"]],
   worldclock: [["places", "Cities", "UTC; London; Tokyo"]],
 };
-const LOOP_NAMES = { moon: "Moon phase", message: "Message", clock: "Time and date", weather: "Weather", countdown: "Countdown", stocks: "Stock ticker", news: "News", worldclock: "World clock" };
+const LOOP_NAMES = { moon: "Moon phase", message: "Message", clock: "Time and date", weather: "Weather", countdown: "Countdown", stocks: "Stock ticker", news: "News", quote: "Quote of the day", worldclock: "World clock" };
 const LOOP_EMOJI_FIELD = { message: "text", countdown: "label" };
 const WEATHER_VIEW_NAMES = { next24: "Next 24 hours", outlook: "3-day outlook", sun: "Sunrise, sunset", tides: "Tides" };
 const loopName = (item) => (item.type === "weather" && WEATHER_VIEW_NAMES[item.view]) || LOOP_NAMES[item.type];
@@ -798,7 +834,7 @@ document.querySelectorAll(".tabs button").forEach((button) => {
   button.onclick = () => {
     state.tab = button.dataset.tab;
     document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
-    ["message", "clock", "stocks", "weather", "news", "countdown", "loop"].forEach((name) => { $("tab-" + name).hidden = name !== state.tab; });
+    ["message", "clock", "stocks", "weather", "news", "quote", "countdown", "loop"].forEach((name) => { $("tab-" + name).hidden = name !== state.tab; });
     schedulePreview();
   };
 });
