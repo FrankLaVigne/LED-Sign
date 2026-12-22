@@ -23,7 +23,7 @@ Anything that talks to the sign needs it powered on, in range, and not connected
 
 ## Project state
 
-The sign is a sasecgo P5-001 (32" × 6", P5 full-colour RGB), which is a **CoolLEDUX** device, 144×24 pixels, firmware 50. A web app, a command line and an MCP server show messages, emoji, a clock, a world clock, a stock ticker, weather and a countdown. `NOTES.md` is the research log; `README.md` is the public overview.
+The sign is a sasecgo P5-001 (32" × 6", P5 full-colour RGB), which is a **CoolLEDUX** device, 144×24 pixels, firmware 50. A web app, a command line and an MCP server show messages, emoji, a clock, a world clock, a stock ticker, weather, news headlines and a countdown. `NOTES.md` is the research log; `README.md` is the public overview.
 
 ## Architecture
 
@@ -33,7 +33,7 @@ Everything is in `src/led_sign`. The layers, bottom up:
 - `ble.py`: the only module that imports bleak. It finds the sign, reads its size from the advertisement, and sends a `Transfer` while waiting for each acknowledgement.
 - `render.py`: text → a PIL image sized for the sign, and image → RGB444 bytes. It picks the layout (one line, two lines, or a wide picture to scroll), draws emoji from the system colour-emoji font (shaped with HarfBuzz so flags, skin tones and joined emoji come out as one picture), and understands the text markup below. No Bluetooth.
 - `emoji.py` and `emoji_data.json`: the Unicode emoji list for the web page's picker, filtered to what the system emoji font can draw. Rebuild the JSON with `tools/build_emoji_data.py` when Unicode adds emoji.
-- `sources.py`: fetches stock quotes (Yahoo), weather, sunrise and places (Open-Meteo) and tides (NOAA, United States only), works out the moon's phase, and turns them into marked-up text.
+- `sources.py`: fetches stock quotes (Yahoo), weather, sunrise and places (Open-Meteo) and tides (NOAA, United States only), reads RSS and Atom feeds for headlines, works out the moon's phase, and turns them into marked-up text.
 - `controller.py`: `SignController` owns the Bluetooth connection and the current mode. Every front end goes through it. A live mode is a function that returns a list of pages (`Page`, which can override colour, layout and seconds); the controller re-sends when the text changes and, with several pages, sends the next one when the current page's time is up. Mode changes hold `_mode_lock` from stopping the old mode to starting the new task, so overlapping requests cannot leave a task running that nothing can stop. It disconnects after 25 idle seconds so the phone app can get in.
 - Front ends: `cli.py` (uses a controller directly), `web.py` (aiohttp, serves `static/index.html` and a JSON API under `/api/`), and `mcp_server.py` (a thin HTTP client of the web app, because the web app holds the one connection).
 
@@ -44,6 +44,7 @@ Text markup, handled in `render.py` and usable from every front end:
 - `{red}` or `{#ff8800}` changes the colour of what follows; `{}` changes it back.
 - `{icon:☀️}` at the very start draws that emoji large at the left edge.
 - `\n` (or a real newline) starts a second line.
+- The `twoline` layout is like `auto`, but text that has to scroll is split over two lines that scroll together; the news headlines can use it.
 - `{col}` starts a new column when the picture is still; the 3-day outlook uses it. Columns that do not fit are run together and scrolled.
 
 To add a kind of live content: write the fetcher and text builder in `sources.py`, add a `start_*` method to `SignController` that calls `_run_mode`, then expose it in `web.py`, `static/index.html`, `mcp_server.py` and `cli.py`.

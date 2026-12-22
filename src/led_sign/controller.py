@@ -14,6 +14,7 @@ import random
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from typing import Awaitable, Callable
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import aiohttp
@@ -41,8 +42,10 @@ RETRY_DELAY = 30.0
 MIN_REFRESH = 60.0
 DEFAULT_STOCK_REFRESH = 300.0
 DEFAULT_WEATHER_REFRESH = 900.0
+DEFAULT_NEWS_REFRESH = 600.0
+DEFAULT_NEWS_DWELL = 20.0  # a headline usually scrolls, so it needs longer than a still page
 
-MODES = ("idle", "message", "clock", "worldclock", "stocks", "weather", "countdown", "loop")
+MODES = ("idle", "message", "clock", "worldclock", "stocks", "weather", "news", "countdown", "loop")
 MAX_LOOP_ITEMS = 12
 CLOCK_COLUMNS = 3  # places side by side on one world clock page
 WEATHER_VIEWS = ("now", "next24", "outlook", "sun", "tides")
@@ -106,12 +109,33 @@ def with_line_breaks(text: str) -> str:
 
 
 def clock_text(fmt: str, now: datetime) -> str:
+    """The time and date; on a holiday, with its emoji in front of the date line."""
     filled = fmt.replace("{hour}", str(now.hour % 12 or 12)).replace("{day}", str(now.day))
-    return now.strftime(with_line_breaks(filled))
+    text = now.strftime(with_line_breaks(filled))
+    emoji = sources.holiday_emoji(now.date())
+    if not emoji or emoji in text:
+        return text
+    *above, last = text.split("\n")
+    return "\n".join([*above, f"{emoji} {last}"])
+
+
+def _with_holiday(text: str, day: date) -> str:
+    """Put the emoji of the holiday on ``day``, if there is one, at the left."""
+    emoji = sources.holiday_emoji(day)
+    if not emoji or emoji in text or text.startswith("{icon:"):
+        return text
+    return f"{{icon:{emoji}}}{text}"
 
 
 def countdown_text(target: date, label: str, today: date) -> str:
-    """For example "12 days until" over "Christmas"."""
+    """For example "12 days until" over "Christmas".
+
+    A countdown to a holiday gets that holiday's emoji at the left.
+    """
+    return _with_holiday(_countdown_words(target, label, today), target)
+
+
+def _countdown_words(target: date, label: str, today: date) -> str:
     label = " ".join(label.split())
     days = (target - today).days
     if days > 1:
@@ -626,6 +650,79 @@ class SignController:
         found = await sources.fetch_tides(self._http(), station, now.date())
         return sources.tide_text(place.label or place.name, found, now)
 
+    @staticmethod
+    def _headline_count(count) -> int:
+        if isinstance(count, str) and count.strip().isdigit():
+            count = int(count)
+        if isinstance(count, bool) or not isinstance(count, int):
+            raise ValueError("The number of headlines must be a whole number.")
+        if not 1 <= count <= sources.MAX_HEADLINES:
+            raise ValueError(f"Show between 1 and {sources.MAX_HEADLINES} headlines.")
+        return count
+
+    def _drawable(self, text: str, style: Style) -> bool:
+        try:
+            self.preview(text, style)
+        except ValueError:
+            return False
+        return True
+
+    def _news_ticker(self, headlines: list[sources.Headline], show_source: bool) -> str:
+        """As many of the headlines as fit in one scrolling picture."""
+        style = Style(layout="scroll")
+        for keep in range(len(headlines), 0, -1):
+            text = sources.news_ticker_text(headlines[:keep], show_source)
+            if self._drawable(text, style):
+                return text
+        raise sources.SourceError("The headlines are too long to show.")
+
+    async def start_news(
+        self,
+        feeds: str | list[str],
+        style: Style = Style(),
+        *,
+        count: int = sources.DEFAULT_HEADLINES,
+        only: str | list[str] | None = None,
+        skip: str | list[str] | None = None,
+        ticker: bool = False,
+        two_lines: bool = False,
+        show_source: bool = True,
+        dwell: float = DEFAULT_NEWS_DWELL,
+        refresh: float = DEFAULT_NEWS_REFRESH,
+    ) -> None:
+        """Show the newest headlines of RSS or Atom feeds.
+
+        Each headline gets the sign to itself in turn, or with ``ticker``
+        they all scroll past on one line. With ``two_lines`` a headline
+        that is taking its turn is split over two lines of smaller letters.
+        ``only`` and ``skip`` are words to keep or drop headlines by.
+        """
+        wanted = sources.parse_feeds(feeds)
+        count = self._headline_count(count)
+        only_words = sources.parse_words(only)
+        skip_words = sources.parse_words(skip)
+        refresh = max(MIN_REFRESH, float(refresh))
+        style = replace(
+            style, layout="scroll" if ticker else "twoline" if two_lines else "auto"
+        )
+
+        async def make_pages() -> list[str]:
+            headlines = await sources.fetch_headlines(
+                self._http(), wanted, count, only_words, skip_words
+            )
+            if ticker:
+                return [self._news_ticker(headlines, show_source)]
+            pages = [sources.headline_text(item, show_source) for item in headlines]
+            pages = [page for page in pages if self._drawable(page, style)]
+            if not pages:
+                raise sources.SourceError("The headlines are too long to show.")
+            return pages
+
+        detail = ", ".join(
+            feed.name or urlsplit(feed.url).hostname or feed.url for feed in wanted
+        )
+        await self._run_mode("news", detail, style, make_pages, lambda: refresh, dwell)
+
     async def start_countdown(
         self, target: date | str, label: str = "", style: Style = Style()
     ) -> None:
@@ -649,7 +746,7 @@ class SignController:
         """Take turns between any mix of pages.
 
         Each item is a dict with a ``type`` (message, clock, weather,
-        countdown, stocks or worldclock), that type's own fields, and
+        countdown, stocks, news or worldclock), that type's own fields, and
         optionally ``seconds`` for how long it stays.
         """
         if not isinstance(items, list) or not items:
@@ -773,6 +870,21 @@ class SignController:
                 return sources.ticker_text(quotes)
 
             return cached(stocks, DEFAULT_STOCK_REFRESH, "scroll")
+        if kind == "news":
+            feeds = sources.parse_feeds(item.get("feeds") or "")
+            count = self._headline_count(item.get("count") or 3)
+            only_words = sources.parse_words(item.get("only"))
+            skip_words = sources.parse_words(item.get("skip"))
+
+            async def news() -> str:
+                return self._news_ticker(
+                    await sources.fetch_headlines(
+                        self._http(), feeds, count, only_words, skip_words
+                    ),
+                    True,
+                )
+
+            return cached(news, DEFAULT_NEWS_REFRESH, "scroll")
         if kind == "worldclock":
             wanted_places = sources.parse_places(item.get("places") or "")
             found = [

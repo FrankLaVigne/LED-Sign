@@ -130,10 +130,14 @@ def test_failed_start_leaves_mode_idle(monkeypatch):
 def test_clock_and_countdown_text():
     assert ctl.clock_text("{hour}:%M %p\\n%a %b {day}", datetime(2026, 12, 5, 19, 5)) == "7:05 PM\nSat Dec 5"
     today = date(2026, 12, 20)
-    assert ctl.countdown_text(date(2026, 12, 25), "Christmas", today) == "5 days until\nChristmas"
+    assert ctl.countdown_text(date(2026, 12, 25), "Christmas", today) == "{icon:\U0001f384}5 days until\nChristmas"
     assert ctl.countdown_text(date(2026, 12, 21), "Party", today) == "1 day until\nParty"
     assert ctl.countdown_text(today, "Party", today) == "Today:\nParty"
-    assert ctl.countdown_text(date(2026, 12, 25), "", today) == "5 days to go"
+    assert ctl.countdown_text(date(2026, 12, 26), "", today) == "6 days to go"
+    # A holiday puts its emoji next to the day on the clock, and at the left of a countdown to it.
+    assert ctl.clock_text("%H:%M", datetime(2026, 12, 24, 9, 0)) == "\U0001f385 09:00"
+    assert ctl.clock_text(ctl.DEFAULT_CLOCK_FORMAT, datetime(2026, 10, 31, 9, 0)) == "9:00 AM\n\U0001f383 Sat Oct 31"
+    assert ctl.countdown_text(date(2026, 12, 25), "\U0001f384 Xmas", today) == "5 days until\n\U0001f384 Xmas"
     assert ctl.countdown_text(date(2026, 12, 18), "Party", today) == "2 days since\nParty"
 
 
@@ -351,3 +355,47 @@ def test_weather_can_add_sun_tides_and_moon(monkeypatch):
     assert any("moon" in text.lower() or "crescent" in text or "gibbous" in text or "quarter" in text for text in seen)
     assert loop["pages"] == 3
     assert calls == ["station", "station"]  # looked up when starting, not on every refresh
+
+
+def test_news_gives_each_headline_a_turn_or_scrolls_them_all(monkeypatch):
+    asked = {}
+
+    async def fetch_headlines(_session, feeds, count, only, skip):
+        asked.update(feeds=[feed.name for feed in feeds], count=count, only=only, skip=skip)
+        return [sources.Headline("BBC", "First thing"), sources.Headline("NPR", "Second thing")]
+
+    monkeypatch.setattr(sources, "fetch_headlines", fetch_headlines)
+
+    async def go():
+        fakes.reset()
+        sign = ctl.SignController(find_sign=fakes.find_sign, make_sign=fakes.FakeSign)
+        try:
+            await sign.start_news("bbc, npr", count="2", only="Thing, other")
+            turns = (sign.mode, sign.detail, sign.pages, sign.text)
+            await sign.start_news("BBC", ticker=True, show_source=False)
+            ticker = (sign.pages, sign.text, sign.scrolling)
+            await sign.start_news("BBC", two_lines=True)
+            assert sign.style.layout == "twoline"
+            with pytest.raises(ValueError):
+                await sign.start_news("BBC", count=99)
+            with pytest.raises(ValueError):
+                await sign.start_news("The Daily Planet")
+            await sign.start_loop([{"type": "news", "feeds": "NPR"}])
+            return turns, ticker, sign.text
+        finally:
+            await sign.close()
+
+    turns, ticker, loop_text = asyncio.run(go())
+    assert turns == ("news", "BBC, NPR", 2, "{#ff8800}BBC{} First thing")
+    assert asked["count"] == 3 and asked["feeds"] == ["NPR"]  # the loop's own defaults
+    assert ticker[0] == 1 and "First thing" in ticker[1] and "Second thing" in ticker[1]
+    assert "BBC" not in ticker[1] and ticker[2] is True
+    assert "NPR" in loop_text and "Second thing" in loop_text
+
+
+def test_news_ticker_leaves_out_headlines_that_do_not_fit():
+    sign = ctl.SignController(find_sign=fakes.find_sign, make_sign=fakes.FakeSign)
+    items = [sources.Headline("Feed", f"{n} " + "long words " * 12) for n in range(12)]
+    text = sign._news_ticker(items, True)
+    assert text.startswith("{#ff8800}Feed{} 0 ") and len(text) <= ctl.MAX_TEXT_LENGTH
+    assert "11 long" not in text

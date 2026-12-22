@@ -73,6 +73,14 @@ General method if we have to capture traffic ourselves: turn on the phone's Blue
 - NOAA CO-OPS needs no key. `mdapi/prod/webapi/stations.json?type=tidepredictions` lists about 3,500 stations (2 MB, fetched once per run); `api/prod/datagetter?product=predictions&interval=hilo` gives high and low times. `date=today` ignores `range`, so `begin_date` with `range=72` is used. Times are asked for in station local time (`lst_ldt`) and compared with the clock in the place's time zone.
 - The moon's phase uses the mean synodic month from the new moon of 2000-01-06 18:14 UTC. It matched the 2024-04-08 new moon, the 2025-03-14 full moon and the 2026-12-24 full moon, but the true moon can differ from the mean by about half a day.
 
+## News headlines (2026-12-21)
+
+- Headlines are read from RSS 2.0, RSS 1.0 (RDF) and Atom with the standard library's XML parser, matching tag names without their namespaces. A feed is capped at 2 MB and a headline at 140 characters.
+- Braces in a headline are turned into parentheses, because the renderer would read `{...}` as a colour marker.
+- Named feeds that answered without a key on this date: BBC (top, world, technology), NPR, NYT, CNBC, ESPN, Hacker News, Ars Technica, The Verge, TechCrunch. The Guardian's feed answered 403 to this app's user agent, so it is not in the list.
+- A headline with its source is about 950 to 1,100 pixels wide at full height. Open question: how many seconds one pass of that takes at speed 225, which decides whether the default 20 seconds per headline is long enough. It can only be measured by watching the sign.
+- The one-line ticker is limited by the 500-character and 4,096-pixel limits, which is about four full headlines; later ones are left out.
+
 ## Hardware gap
 - This VM (Hyper-V) has **no Bluetooth adapter**: `/sys/class/bluetooth` doesn't exist.
 - Options:

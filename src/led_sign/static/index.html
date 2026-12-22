@@ -116,6 +116,7 @@
     <button role="tab" data-tab="clock" aria-selected="false">Clock<span class="live"></span></button>
     <button role="tab" data-tab="stocks" aria-selected="false">Stocks<span class="live"></span></button>
     <button role="tab" data-tab="weather" aria-selected="false">Weather<span class="live"></span></button>
+    <button role="tab" data-tab="news" aria-selected="false">News<span class="live"></span></button>
     <button role="tab" data-tab="countdown" aria-selected="false">Countdown<span class="live"></span></button>
     <button role="tab" data-tab="loop" aria-selected="false">Loop<span class="live"></span></button>
   </div>
@@ -153,6 +154,7 @@
           <button data-layout="auto" aria-pressed="true">Auto</button>
           <button data-layout="static" aria-pressed="false">Still</button>
           <button data-layout="scroll" aria-pressed="false">Scroll</button>
+          <button data-layout="twoline" aria-pressed="false" title="Like Auto, but text that has to scroll is split over two lines">Two lines</button>
         </div>
       </div>
     </div>
@@ -231,6 +233,53 @@
     </div>
   </section>
 
+  <section class="card" id="tab-news" hidden>
+    <label for="feeds">News feeds</label>
+    <textarea id="feeds" rows="3" style="font-size:15px" placeholder="BBC, NPR" spellcheck="false"></textarea>
+    <div class="row" id="feedChips" style="margin-top:8px"></div>
+    <div class="hint">Pick from the names above, or paste the web address of any RSS or Atom feed on a line of its own. The newest headlines are shared between the feeds.</div>
+    <div class="grid">
+      <div>
+        <label for="newsOnly">Only headlines that mention</label>
+        <input type="text" id="newsOnly" placeholder="Ravens, Orioles" spellcheck="false">
+      </div>
+      <div>
+        <label for="newsSkip">Leave out headlines that mention</label>
+        <input type="text" id="newsSkip" placeholder="celebrity, royal" spellcheck="false">
+      </div>
+    </div>
+    <div class="hint">Words or phrases separated by commas. Leave both empty to show everything.</div>
+    <div class="grid">
+      <div>
+        <label for="newsCount">How many headlines</label>
+        <input type="text" id="newsCount" inputmode="numeric" value="5" style="max-width:120px">
+      </div>
+      <div>
+        <label for="newsRefresh">Check for new ones</label>
+        <select id="newsRefresh">
+          <option value="5">Every 5 minutes</option>
+          <option value="10" selected>Every 10 minutes</option>
+          <option value="30">Every 30 minutes</option>
+          <option value="60">Every hour</option>
+        </select>
+      </div>
+    </div>
+    <div class="label">Layout</div>
+    <div class="seg" id="newsView">
+      <button data-view="pages" aria-pressed="true">One at a time</button>
+      <button data-view="twoline" aria-pressed="false">One at a time, two lines</button>
+      <button data-view="ticker" aria-pressed="false">All on one line</button>
+    </div>
+    <div class="hint">One at a time gives each headline the sign to itself; a long one scrolls. Two lines uses smaller letters and splits each headline over two lines, so more of it is on the sign at once and it gets past in about a third of the time. All on one line scrolls them past like a ticker, and leaves out the last ones if they do not all fit.</div>
+    <label for="newsSeconds">Seconds per headline, when they take turns</label>
+    <input type="text" id="newsSeconds" inputmode="numeric" value="20" style="max-width:120px">
+    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:14px"><input type="checkbox" id="newsSource" checked style="width:17px;height:17px;accent-color:var(--accent)"> Show where each headline is from</label>
+    <div class="actions">
+      <button class="primary" data-start="news">Show the headlines</button>
+      <span class="note" data-note="news"></span>
+    </div>
+  </section>
+
   <section class="card" id="tab-loop" hidden>
     <p class="note" style="margin-top:0">Build a list of pages for the sign to take turns between. Each page stays for the number of seconds you give it. Use "Stop updating" at the top to turn the loop off.</p>
     <div id="loopItems"></div>
@@ -246,6 +295,7 @@
         <option value="moon">Phase of the moon</option>
         <option value="countdown">Countdown</option>
         <option value="stocks">Stock ticker</option>
+        <option value="news">News headlines</option>
         <option value="worldclock">World clock</option>
       </select>
       <button class="ghost" id="loopAddBtn">Add page</button>
@@ -284,9 +334,11 @@ const $ = (id) => document.getElementById(id);
 const COLORS = ["#ffffff", "#ff3030", "#ff8800", "#ffe000", "#00e040", "#00c8ff", "#3060ff", "#ff40c0"];
 const EMOJIS = ["🐶", "🐷", "❤️", "⭐", "🔥", "🎉", "☕", "🍕", "🎄", "👋", "✅", "⚠️"];
 const SAMPLE_TICKER = "AAPL 337.76 {#00ff00}▲2.75%{}    MSFT 512.10 {#ff0000}▼0.42%{}";
+const SAMPLE_NEWS = "{#ff8800}BBC{} City council approves new harbor bridge     {#ff8800}NPR{} Storm expected to bring snow by Friday";
+const SAMPLE_HEADLINE = "{#ff8800}BBC{} City council approves new harbor bridge after a decade of debate";
 const SAMPLE_WEATHER = "{icon:☀️}Baltimore 72°F\nClear {#ff8800}H75°{} {#55aaff}L58°{}";
 
-const state = { tab: "message", color: "#ffffff", layout: "auto", unit: "F", clockView: "columns", status: null };
+const state = { tab: "message", color: "#ffffff", layout: "auto", unit: "F", clockView: "columns", newsView: "pages", status: null };
 
 // ---- LED preview -----------------------------------------------------
 const canvas = $("led");
@@ -362,6 +414,9 @@ function previewRequest() {
     return { label: "Preview", params: { ...plain, countdown: day, label: $("countLabel").value } };
   }
   const live = s && s.mode === state.tab && s.text;
+  if (state.tab === "news") {
+    return { label: live ? "On the sign now" : "Example", params: { ...plain, layout: live ? s.style.layout : state.newsView === "twoline" ? "twoline" : "scroll", text: live ? s.text : state.newsView === "ticker" ? SAMPLE_NEWS : SAMPLE_HEADLINE } };
+  }
   if (state.tab === "stocks") {
     return { label: live ? "On the sign now" : "Example", params: { ...plain, layout: "scroll", text: live ? s.text : SAMPLE_TICKER } };
   }
@@ -424,7 +479,7 @@ async function run(button, note, work, done) {
   }
 }
 
-const MODE_NAMES = { idle: "Not updating", message: "Showing a message", clock: "Showing the clock", worldclock: "Showing the world clock", loop: "Running a loop", stocks: "Showing the stock ticker", weather: "Showing the weather", countdown: "Showing a countdown" };
+const MODE_NAMES = { idle: "Not updating", message: "Showing a message", clock: "Showing the clock", worldclock: "Showing the world clock", loop: "Running a loop", stocks: "Showing the stock ticker", weather: "Showing the weather", news: "Showing the news", countdown: "Showing a countdown" };
 
 function applyStatus(s) {
   const changed = !state.status || state.status.text !== s.text || state.status.mode !== s.mode
@@ -436,7 +491,7 @@ function applyStatus(s) {
   $("nowMode").textContent = s.sent_at || s.mode !== "idle" ? MODE_NAMES[s.mode] || s.mode : "Nothing sent yet";
   $("nowDetail").textContent = [s.detail, s.pages > 1 && `${s.pages} pages in turn`, sent && `last sent ${sent}`].filter(Boolean).join(" · ");
   $("statusError").textContent = s.error || "";
-  $("stop").hidden = !["clock", "worldclock", "stocks", "weather", "countdown", "loop"].includes(s.mode);
+  $("stop").hidden = !["clock", "worldclock", "stocks", "weather", "news", "countdown", "loop"].includes(s.mode);
   document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("running", b.dataset.tab === (s.mode === "worldclock" ? "clock" : s.mode) && s.mode !== "message"));
   if (changed && state.tab !== "message") schedulePreview();
 }
@@ -594,6 +649,7 @@ function bindSegment(id, key, attr) {
 bindSegment("layout", "layout", "layout");
 bindSegment("unit", "unit", "unit");
 bindSegment("clockView", "clockView", "view");
+bindSegment("newsView", "newsView", "view");
 
 $("speed").oninput = () => { $("speedValue").textContent = $("speed").value; if (frame) frame.speed = Number($("speed").value); };
 $("text").oninput = schedulePreview;
@@ -633,6 +689,7 @@ const STARTERS = {
   worldclock: () => post("/api/worldclock", { places: $("cities").value, columns: state.clockView === "columns", seconds: $("clockSeconds").value }),
   stocks: () => post("/api/stocks", { symbols: $("symbols").value, refresh_minutes: Number($("stockRefresh").value) }),
   weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked, forecast: $("withForecast").checked, outlook: $("withOutlook").checked, sun: $("withSun").checked, tides: $("withTides").checked, moon: $("withMoon").checked, seconds: $("weatherSeconds").value }),
+  news: () => post("/api/news", { feeds: $("feeds").value, count: $("newsCount").value, only: $("newsOnly").value, skip: $("newsSkip").value, ticker: state.newsView === "ticker", two_lines: state.newsView === "twoline", show_source: $("newsSource").checked, seconds: $("newsSeconds").value, refresh_minutes: Number($("newsRefresh").value) }),
   loop: () => post("/api/loop", { items: loopItems, seconds: $("loopSeconds").value }),
   countdown: () => post("/api/countdown", { date: $("countDate").value, label: $("countLabel").value }),
 };
@@ -648,6 +705,7 @@ document.querySelectorAll("[data-start]").forEach((button) => {
       localStorage.setItem("cities", $("cities").value); localStorage.setItem("withClock", $("withClock").checked ? "1" : "");
       ["withForecast", "withOutlook", "withSun", "withTides", "withMoon"].forEach((id) => localStorage.setItem(id, $(id).checked ? "1" : ""));
       localStorage.setItem("countDate", $("countDate").value); localStorage.setItem("countLabel", $("countLabel").value);
+      ["feeds", "newsOnly", "newsSkip", "newsCount", "newsSeconds"].forEach((id) => localStorage.setItem(id, $(id).value));
     } catch { /* ignore */ }
   }, "On the sign.");
 });
@@ -661,9 +719,10 @@ const LOOP_FIELDS = {
   weather: [["place", "Town or postal code", "Baltimore"], ["unit", "F or C", "F"]],
   countdown: [["date", "Date (YYYY-MM-DD)", "2027-01-01"], ["label", "What is it?", "New Year"]],
   stocks: [["symbols", "Symbols", "AAPL, MSFT"]],
+  news: [["feeds", "Feed names or one address", "BBC, NPR"], ["count", "How many headlines", "3"], ["only", "Only headlines that mention (optional)", "only about…"]],
   worldclock: [["places", "Cities", "UTC; London; Tokyo"]],
 };
-const LOOP_NAMES = { moon: "Moon phase", message: "Message", clock: "Time and date", weather: "Weather", countdown: "Countdown", stocks: "Stock ticker", worldclock: "World clock" };
+const LOOP_NAMES = { moon: "Moon phase", message: "Message", clock: "Time and date", weather: "Weather", countdown: "Countdown", stocks: "Stock ticker", news: "News", worldclock: "World clock" };
 const LOOP_EMOJI_FIELD = { message: "text", countdown: "label" };
 const WEATHER_VIEW_NAMES = { next24: "Next 24 hours", outlook: "3-day outlook", sun: "Sunrise, sunset", tides: "Tides" };
 const loopName = (item) => (item.type === "weather" && WEATHER_VIEW_NAMES[item.view]) || LOOP_NAMES[item.type];
@@ -695,7 +754,7 @@ function drawLoop() {
       return input;
     };
     LOOP_FIELDS[item.type].forEach(([key, label, placeholder]) => {
-      const input = field(key, label, placeholder, key === "unit" ? "64px" : key === "color" ? "92px" : "");
+      const input = field(key, label, placeholder, key === "unit" || key === "count" ? "64px" : key === "color" ? "92px" : "");
       if (key !== LOOP_EMOJI_FIELD[item.type]) return;
       const b = document.createElement("button");
       b.className = "ghost"; b.textContent = "😀"; b.style.padding = "5px 9px";
@@ -739,7 +798,7 @@ document.querySelectorAll(".tabs button").forEach((button) => {
   button.onclick = () => {
     state.tab = button.dataset.tab;
     document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
-    ["message", "clock", "stocks", "weather", "countdown", "loop"].forEach((name) => { $("tab-" + name).hidden = name !== state.tab; });
+    ["message", "clock", "stocks", "weather", "news", "countdown", "loop"].forEach((name) => { $("tab-" + name).hidden = name !== state.tab; });
     schedulePreview();
   };
 });
@@ -752,7 +811,27 @@ try {
   $("withClock").checked = Boolean(localStorage.getItem("withClock"));
   ["withForecast", "withOutlook", "withSun", "withTides", "withMoon"].forEach((id) => { $(id).checked = Boolean(localStorage.getItem(id)); });
   $("countLabel").value = localStorage.getItem("countLabel") || "";
+  $("feeds").value = localStorage.getItem("feeds") || "BBC, NPR";
+  $("newsOnly").value = localStorage.getItem("newsOnly") || "";
+  $("newsSkip").value = localStorage.getItem("newsSkip") || "";
+  $("newsCount").value = localStorage.getItem("newsCount") || "5";
+  $("newsSeconds").value = localStorage.getItem("newsSeconds") || "20";
 } catch { /* ignore */ }
+fetch("/api/news/feeds").then((res) => res.json()).then((data) => {
+  data.feeds.forEach((name) => {
+    const b = document.createElement("button");
+    b.className = "chip"; b.textContent = name; b.title = `Add ${name}`;
+    b.onclick = () => {
+      const box = $("feeds");
+      const have = box.value.split(/[,;\n]/).some((part) => part.trim().toLowerCase() === name.toLowerCase());
+      if (have) return;
+      const text = box.value.trim().replace(/[,;]$/, "");
+      const lastIsAddress = /^https?:/i.test(text.split("\n").pop().trim());
+      box.value = !text ? name : text + (lastIsAddress ? "\n" : ", ") + name;
+    };
+    $("feedChips").appendChild(b);
+  });
+}).catch(() => { /* the names can still be typed */ });
 drawRecent();
 showFrame(null);
 pollStatus();

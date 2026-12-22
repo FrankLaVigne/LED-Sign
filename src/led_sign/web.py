@@ -20,6 +20,8 @@ from . import emoji, sources
 from .controller import (
     DEFAULT_CLOCK_FORMAT,
     DEFAULT_DWELL,
+    DEFAULT_NEWS_DWELL,
+    DEFAULT_NEWS_REFRESH,
     DEFAULT_SPEED,
     DEFAULT_STOCK_REFRESH,
     DEFAULT_WEATHER_REFRESH,
@@ -196,6 +198,36 @@ async def weather(request: web.Request) -> web.Response:
     return web.json_response(controller.status())
 
 
+async def news(request: web.Request) -> web.Response:
+    controller = request.app[CONTROLLER]
+    data = await _body(request)
+    feeds = data.get("feeds")
+    if not isinstance(feeds, (str, list)):
+        raise ValueError("Give the news feeds to show.")
+    for key in ("only", "skip"):
+        if not isinstance(data.get(key) or "", (str, list)):
+            raise ValueError(f"'{key}' must be words separated by commas.")
+    count = data.get("count")
+    await controller.start_news(
+        feeds,
+        _style(data),
+        count=sources.DEFAULT_HEADLINES if count in (None, "") else count,
+        only=data.get("only"),
+        skip=data.get("skip"),
+        ticker=bool(data.get("ticker")),
+        two_lines=bool(data.get("two_lines")),
+        show_source=data.get("show_source", True) is not False,
+        dwell=_number(data, "seconds", DEFAULT_NEWS_DWELL),
+        refresh=_seconds(data, "refresh_minutes", DEFAULT_NEWS_REFRESH),
+    )
+    return web.json_response(controller.status())
+
+
+async def news_feeds(_request: web.Request) -> web.Response:
+    """The feeds that can be asked for by name."""
+    return web.json_response({"feeds": list(sources.NEWS_FEEDS)})
+
+
 async def emoji_list(request: web.Request) -> web.Response:
     """Every emoji this machine can draw, grouped as on a phone keyboard."""
     data = await asyncio.to_thread(emoji.available)
@@ -259,6 +291,8 @@ def create_app(controller: SignController, *, locate_on_start: bool = True) -> w
             web.post("/api/worldclock", worldclock),
             web.post("/api/stocks", stocks),
             web.post("/api/weather", weather),
+            web.get("/api/news/feeds", news_feeds),
+            web.post("/api/news", news),
             web.post("/api/countdown", countdown),
             web.post("/api/loop", loop),
             web.post("/api/stop", stop),

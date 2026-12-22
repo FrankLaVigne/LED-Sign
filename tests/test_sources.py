@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 
 import pytest
@@ -184,3 +185,108 @@ def test_sun_text_fits():
 
 def test_distance():
     assert 55 < sources._distance_km(39.29, -76.61, 38.90, -77.04) < 60  # Baltimore to DC
+
+
+# --- news -------------------------------------------------------------------
+
+RSS = b"""<?xml version="1.0"?>
+<rss version="2.0"><channel><title>Example &amp; Co News</title>
+<item><title>Ravens win &lt;b&gt;big&lt;/b&gt; {again}</title></item>
+<item><title><![CDATA[Council   votes on
+ bridge]]></title></item>
+<item><title>Ravens win &lt;b&gt;big&lt;/b&gt; {again}</title></item>
+<item><description>no title</description></item>
+</channel></rss>"""
+
+ATOM = b"""<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom Site</title>
+<entry><title type="html">Brave new &amp;amp; bold</title></entry>
+<entry><title>Raven sighted downtown</title></entry></feed>"""
+
+
+def test_parse_feed_reads_rss_and_cleans_titles():
+    name, titles = sources.parse_feed(RSS)
+    assert name == "Example & Co News"
+    # Tags and repeats go, and braces cannot be read as colour markers.
+    assert titles == ["Ravens win big (again)", "Council votes on bridge"]
+
+
+def test_parse_feed_reads_atom():
+    assert sources.parse_feed(ATOM) == ("Atom Site", ["Brave new & bold", "Raven sighted downtown"])
+
+
+def test_parse_feed_rejects_other_documents():
+    for data in (b"<html><body>hi</body></html>", b"not xml at all"):
+        with pytest.raises(sources.SourceError):
+            sources.parse_feed(data)
+
+
+def test_parse_feed_shortens_long_headlines():
+    data = b"<rss><channel><item><title>" + b"word " * 80 + b"</title></item></channel></rss>"
+    (title,) = sources.parse_feed(data)[1]
+    assert len(title) <= sources.MAX_HEADLINE_LENGTH and title.endswith("word...")
+
+
+def test_parse_feeds_takes_names_and_addresses():
+    feeds = sources.parse_feeds("bbc, hacker news\nhttps://example.com/a,b.xml; NPR; BBC")
+    assert [feed.name for feed in feeds] == ["BBC", "Hacker News", "", "NPR"]
+    assert feeds[2].url == "https://example.com/a,b.xml"
+
+
+@pytest.mark.parametrize("text", ["", "Daily Planet", "file:///etc/passwd", "ftp://example.com/x", "https://"])
+def test_parse_feeds_rejects(text):
+    with pytest.raises(ValueError):
+        sources.parse_feeds(text)
+
+
+def test_mentions_matches_whole_words_only():
+    assert sources._mentions("New AI rules", ["ai"])
+    assert not sources._mentions("Rain again", ["ai"])
+    assert sources._mentions("The City Council met", sources.parse_words("Ravens, city  council"))
+
+
+def test_news_text():
+    items = [sources.Headline("BBC", "One"), sources.Headline("NPR", "Two")]
+    assert sources.headline_text(items[0]) == "{#ff8800}BBC{} One"
+    assert sources.headline_text(items[0], show_source=False) == "One"
+    assert "BBC" in sources.news_ticker_text(items) and "NPR" in sources.news_ticker_text(items)
+    assert "BBC" not in sources.news_ticker_text(items, show_source=False)
+
+
+def test_fetch_headlines_takes_turns_filters_and_survives_a_bad_feed(monkeypatch):
+    feeds = {
+        "a": [sources.Headline("A", t) for t in ("A1 ravens", "A2", "A3 ravens")],
+        "b": [sources.Headline("B", t) for t in ("B1", "B2 Ravens")],
+    }
+
+    async def fake_fetch(_session, feed):
+        if feed.url == "bad":
+            raise sources.SourceError("No headlines from bad: down.")
+        return feeds[feed.url]
+
+    monkeypatch.setattr(sources, "fetch_feed", fake_fetch)
+    wanted = [sources.Feed("A", "a"), sources.Feed("", "bad"), sources.Feed("B", "b")]
+
+    def titles(**kwargs):
+        found = asyncio.run(sources.fetch_headlines(None, wanted, **kwargs))
+        return [item.title for item in found]
+
+    assert titles(count=3) == ["A1 ravens", "B1", "A2"]
+    assert titles(count=5, only=["ravens"]) == ["A1 ravens", "B2 Ravens", "A3 ravens"]
+    assert titles(count=9, skip=["ravens"]) == ["A2", "B1"]
+    with pytest.raises(sources.SourceError, match="filtered"):
+        titles(only=["orioles"])
+    with pytest.raises(sources.SourceError, match="down"):
+        asyncio.run(sources.fetch_headlines(None, [sources.Feed("", "bad")]))
+
+
+def test_holiday_emoji():
+    from datetime import date
+
+    assert sources.holiday_emoji(date(2026, 12, 25)) == "\U0001f384"
+    assert sources.holiday_emoji(date(2026, 12, 24)) == "\U0001f385"
+    assert sources.holiday_emoji(date(2027, 10, 31)) == "\U0001f383"
+    assert sources.holiday_emoji(date(2026, 11, 26)) == "\U0001f983"  # Thanksgiving 2026
+    assert sources.holiday_emoji(date(2027, 11, 25)) == "\U0001f983"
+    assert sources.holiday_emoji(date(2027, 3, 28)) == "\U0001f423"  # Easter 2027
+    assert sources.holiday_emoji(date(2026, 4, 5)) == "\U0001f423"
+    assert sources.holiday_emoji(date(2026, 12, 22)) == ""

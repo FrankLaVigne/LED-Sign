@@ -107,3 +107,27 @@ def test_emoji_list():
     assert "Unicode" in body["license"]
     for group in body["groups"]:
         assert group["name"] and group["emoji"]
+
+
+def test_news_api(monkeypatch):
+    from led_sign import sources
+
+    async def fetch_headlines(_session, _feeds, count, _only, _skip):
+        return [sources.Headline("BBC", f"Story {n}") for n in range(count)]
+
+    monkeypatch.setattr(sources, "fetch_headlines", fetch_headlines)
+
+    async def test(client):
+        names = await (await client.get("/api/news/feeds")).json()
+        good = await client.post("/api/news", json={"feeds": "BBC", "count": "3", "seconds": "30"})
+        body = await good.json()
+        bad = [
+            (await client.post("/api/news", json=payload)).status
+            for payload in ({}, {"feeds": "nope"}, {"feeds": "BBC", "count": "lots"}, {"feeds": "BBC", "only": 5})
+        ]
+        return names, good.status, body, bad
+
+    names, code, body, bad = with_client(test)
+    assert "BBC" in names["feeds"]
+    assert code == 200 and body["mode"] == "news" and body["pages"] == 3
+    assert bad == [400, 400, 400, 400]

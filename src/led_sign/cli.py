@@ -45,6 +45,12 @@ def build_parser() -> argparse.ArgumentParser:
     live.add_argument("--world-clock", metavar="PLACES", help='scroll the time in several places, for example "UTC; DC; London"')
     live.add_argument("--stocks", metavar="SYMBOLS", help='scroll a stock ticker, for example "AAPL, MSFT"')
     live.add_argument("--weather", metavar="PLACES", help='show the weather for towns or postal codes, for example "Baltimore; 90210"')
+    live.add_argument("--news", metavar="FEEDS", help='show headlines from RSS or Atom feeds: web addresses, or names such as "BBC, NPR"')
+    live.add_argument("--headlines", type=int, default=sources.DEFAULT_HEADLINES, metavar="N", help=f"with --news: how many headlines (default: {sources.DEFAULT_HEADLINES})")
+    live.add_argument("--only", default="", metavar="WORDS", help="with --news: keep only headlines that mention one of these comma-separated words")
+    live.add_argument("--skip", default="", metavar="WORDS", help="with --news: drop headlines that mention one of these comma-separated words")
+    live.add_argument("--ticker", action="store_true", help="with --news: scroll all the headlines on one line instead of one at a time")
+    live.add_argument("--two-lines", action="store_true", help="with --news: split each headline over two lines of smaller letters")
     live.add_argument("--columns", action="store_true", help="with --world-clock: three places side by side, standing still, instead of scrolling")
     live.add_argument("--with-clock", action="store_true", help="with --weather: take turns with the time and date")
     live.add_argument("--forecast", action="store_true", help="with --weather: add a page for the next 24 hours")
@@ -144,6 +150,11 @@ async def _live(args: argparse.Namespace) -> int:
                 forecast=args.forecast, outlook=args.outlook,
                 sun=args.sun, tides=args.tides, moon=args.moon,
             )
+        elif args.news:
+            await controller.start_news(
+                args.news, style, count=args.headlines, only=args.only, skip=args.skip,
+                ticker=args.ticker, two_lines=args.two_lines,
+            )
         else:
             await controller.start_countdown(args.countdown, args.label, style)
         print(f"Showing {controller.mode}: {controller.detail or controller.text!r}", file=sys.stderr)
@@ -219,6 +230,7 @@ def main(argv: list[str] | None = None) -> int:
             ("--world-clock", args.world_clock),
             ("--stocks", args.stocks),
             ("--weather", args.weather),
+            ("--news", args.news),
             ("--countdown", args.countdown),
         )
         if on
@@ -229,6 +241,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"{live[0]} does not take text")
     if args.columns and not args.world_clock:
         parser.error("--columns goes with --world-clock")
+    if (args.only or args.skip or args.ticker or args.two_lines) and not args.news:
+        parser.error("--only, --skip, --ticker and --two-lines go with --news")
+    if args.ticker and args.two_lines:
+        parser.error("use only one of --ticker and --two-lines")
     if args.with_clock and not args.weather:
         parser.error("--with-clock goes with --weather")
     if (args.forecast or args.outlook or args.sun or args.tides or args.moon) and not args.weather:

@@ -82,8 +82,9 @@ async def show_message(
 ) -> str:
     """Show text on the sign, replacing whatever it shows now.
 
-    layout is "auto" (still if it fits, otherwise scroll), "static" or
-    "scroll". speed is the scroll speed, 0 to 255; higher is faster.
+    layout is "auto" (still if it fits, otherwise scroll), "static",
+    "scroll", or "twoline" (like auto, but scrolls as two lines of smaller
+    letters). speed is the scroll speed, 0 to 255; higher is faster.
     """
     body = {"text": text, **_style(color, background, layout, speed)}
     return _summary(await _call("POST", "/api/message", body))
@@ -151,6 +152,48 @@ async def show_weather(
 
 
 @server.tool()
+async def show_news(
+    feeds: list[str],
+    count: int = 5,
+    only: list[str] | None = None,
+    skip: list[str] | None = None,
+    ticker: bool = False,
+    two_lines: bool = False,
+    show_source: bool = True,
+    seconds: float = 20,
+    refresh_minutes: float = 10,
+    speed: int = 225,
+) -> str:
+    """Show the newest headlines from RSS or Atom news feeds.
+
+    feeds are web addresses of feeds, or these names: BBC, BBC World,
+    BBC Tech, NPR, NYT, CNBC, ESPN, Hacker News, Ars Technica, The Verge,
+    TechCrunch. count is how many headlines (1 to 12), shared between the
+    feeds. only keeps headlines that mention any of those words; skip drops
+    headlines that mention any of them.
+
+    Each headline gets the sign for `seconds` in turn; with ticker they all
+    scroll past on one line instead. two_lines splits each headline over
+    two lines of smaller letters, so a long one gets past in less time; it
+    has no effect with ticker. show_source puts the feed's name in
+    front of each headline.
+    """
+    body = {
+        "feeds": feeds,
+        "count": count,
+        "only": only or [],
+        "skip": skip or [],
+        "ticker": ticker,
+        "two_lines": two_lines,
+        "show_source": show_source,
+        "seconds": seconds,
+        "refresh_minutes": refresh_minutes,
+        **_style("white", "black", "auto", speed),
+    }
+    return _summary(await _call("POST", "/api/news", body))
+
+
+@server.tool()
 async def show_world_clock(
     places: list[str], speed: int = 225, columns: bool = False, seconds: float = 15
 ) -> str:
@@ -200,6 +243,7 @@ async def show_loop(items: list[dict], seconds: float = 15) -> str:
     {"type": "moon"},
     {"type": "countdown", "date": "YYYY-MM-DD", "label": "..."},
     {"type": "stocks", "symbols": "AAPL, MSFT"},
+    {"type": "news", "feeds": "BBC, NPR", "count": 3, "only": "", "skip": ""},
     {"type": "worldclock", "places": "UTC; London"}.
     An item may carry its own "seconds".
     """
@@ -209,7 +253,7 @@ async def show_loop(items: list[dict], seconds: float = 15) -> str:
 
 @server.tool()
 async def stop_updates() -> str:
-    """Stop the clock, world clock, ticker, weather or countdown from updating.
+    """Stop the clock, world clock, ticker, weather, news or countdown from updating.
 
     The sign keeps showing its last picture; this does not blank it.
     """

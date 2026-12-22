@@ -65,7 +65,7 @@ def test_rgb444_is_column_major_two_bytes_per_pixel():
 def test_clock_text_has_no_leading_zeros():
     now = datetime(2026, 12, 5, 19, 5)
     assert clock_text("{hour}:%M %p\\n%a %b {day}", now) == "7:05 PM\nSat Dec 5"
-    assert clock_text("{hour}", datetime(2026, 1, 1, 0, 0)) == "12"
+    assert clock_text("{hour}", datetime(2026, 1, 2, 0, 0)) == "12"
 
 
 def test_split_emoji_keeps_clusters_together():
@@ -175,3 +175,18 @@ def test_joined_emoji_draw_as_one_picture():
         glyph = render._emoji_glyph(item)
         assert glyph is not None and glyph.width <= glyph.height * 1.5
     assert not render.emoji_is_drawable("\U0001f1fa")  # half a flag
+
+
+def test_twoline_layout_scrolls_long_text_on_two_lines():
+    text = "{#ff8800}BBC{} City council approves the new harbor bridge after a decade of debate"
+    one = render.render_text(text, 144, 24, layout="auto")
+    two = render.render_text(text, 144, 24, layout="twoline")
+    assert one.scroll and two.scroll
+    assert len(two.lines) == 2 and two.image.height == 24
+    assert two.image.width < one.image.width / 2
+    # The lines are about the same length, and no word is lost.
+    assert " ".join(render.strip_colours(line) for line in two.lines) == render.strip_colours(text)
+    assert abs(len(render.strip_colours(two.lines[0])) - len(render.strip_colours(two.lines[1]))) < 12
+    # Text that fits stays still, and one long word cannot be split.
+    assert not render.render_text("Hello", 144, 24, layout="twoline").scroll
+    assert len(render.render_text("W" * 60, 144, 24, layout="twoline").lines) == 1

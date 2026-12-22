@@ -35,7 +35,7 @@ SCROLL_PADDING = 8
 # The picture's byte length must fit the protocol's fields comfortably.
 MAX_SCROLL_WIDTH = 4096
 
-LAYOUTS = ("auto", "static", "scroll")
+LAYOUTS = ("auto", "static", "scroll", "twoline")
 
 
 @dataclass(frozen=True)
@@ -555,6 +555,48 @@ def _draw_scroll(
     return image.convert("RGB"), size
 
 
+def _split_in_two(text: str) -> list[str]:
+    """Break the text at the space that makes its two lines closest in length."""
+    words = text.split()
+    if len(words) < 2:
+        return [text]
+    lengths = [len(strip_colours(word)) for word in words]
+    total = sum(lengths) + len(words) - 1
+    best, best_longest, first = 1, total, -1
+    for index in range(1, len(words)):
+        first += lengths[index - 1] + 1  # the first line's length with this many words
+        longest = max(first, total - first - 1)
+        if longest < best_longest:
+            best, best_longest = index, longest
+    return _carry_colours([" ".join(words[:best]), " ".join(words[best:])])
+
+
+def _draw_scroll_two_lines(
+    lines: list[str], font_path: str | None, width: int, height: int, color, background
+) -> tuple[Image.Image, int]:
+    """A wide picture with two lines, one above the other, that scroll together."""
+    band = _band(height, len(lines))
+    for size in range(MAX_FONT_SIZE, MIN_FONT_SIZE - 1, -1):
+        strips = [_line_image(line, font_path, size, color) for line in lines]
+        if all(strip.height <= band for strip in strips):
+            break
+    else:
+        strips = [strip.crop((0, 0, strip.width, min(strip.height, band))) for strip in strips]
+    total = max(width, max(strip.width for strip in strips) + 2 * SCROLL_PADDING)
+    if total > MAX_SCROLL_WIDTH:
+        raise TextDoesNotFit(
+            f"The text is too long to send: it is {total} pixels wide and the "
+            f"limit is {MAX_SCROLL_WIDTH}."
+        )
+    image = Image.new("RGBA", (total, height), (*background, 255))
+    used = band * len(lines) + LINE_GAP * (len(lines) - 1)
+    y0 = (height - used) // 2
+    for index, strip in enumerate(strips):
+        y = y0 + index * (band + LINE_GAP) + (band - strip.height) // 2
+        image.alpha_composite(strip, (SCROLL_PADDING, y))
+    return image.convert("RGB"), size
+
+
 def render_text(
     text: str,
     width: int,
@@ -579,7 +621,9 @@ def render_text(
     shown still.
 
     Line breaks in the text are kept when the text is shown still. Scrolling
-    text is always a single line.
+    text is a single line, except with the ``twoline`` layout: that one is
+    like ``auto``, but text that has to scroll is split over two lines of
+    smaller letters, which scroll together and get past in less time.
     """
     if layout not in LAYOUTS:
         raise ValueError(f"layout must be one of {LAYOUTS}")
@@ -655,6 +699,11 @@ def render_text(
                 f"{width}x{height} sign."
             )
 
+    if layout == "twoline":
+        lines = given if len(given) == 2 else _split_in_two(text)
+        if len(lines) == 2:
+            image, size = _draw_scroll_two_lines(lines, font_path, width, height, fill, back)
+            return Rendered(image, True, size, tuple(lines))
     image, size = _draw_scroll(text, font_path, width, height, fill, back)
     return Rendered(image, True, size, (text,))
 

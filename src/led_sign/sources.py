@@ -1,4 +1,4 @@
-"""Live content for the sign: stock quotes and weather.
+"""Live content for the sign: stock quotes, weather and news headlines.
 
 Both fetchers return plain data, and the ``*_text`` functions turn that data
 into the text the renderer draws, with ``{colour}`` markers.
@@ -6,11 +6,13 @@ into the text the renderer draws, with ``{colour}`` markers.
 
 from __future__ import annotations
 
+import html
 import re
 from dataclasses import dataclass
 import math
 from datetime import date, datetime, timedelta, timezone
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
+from xml.etree import ElementTree
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import aiohttp
@@ -135,6 +137,298 @@ def ticker_text(quotes: list[Quote]) -> str:
             f"{item.symbol} {_price(item.price)} {{{colour}}}{arrow}{abs(change):.2f}%{{}}"
         )
     return "    ".join(parts)
+
+
+# --- holidays ---------------------------------------------------------------
+
+# (month, day) -> emoji, for holidays that fall on the same date every year.
+_FIXED_HOLIDAYS = {
+    (1, 1): "\U0001f386",  # New Year's Day: fireworks
+    (2, 14): "\u2764\ufe0f",  # Valentine's Day: heart
+    (3, 17): "\u2618\ufe0f",  # St Patrick's Day: shamrock
+    (7, 4): "\U0001f1fa\U0001f1f8",  # Independence Day: United States flag
+    (10, 31): "\U0001f383",  # Halloween: jack-o'-lantern
+    (12, 24): "\U0001f385",  # Christmas Eve: Santa
+    (12, 25): "\U0001f384",  # Christmas: tree
+    (12, 31): "\U0001f389",  # New Year's Eve: party popper
+}
+
+
+def _easter(year: int) -> date:
+    """Easter Sunday in the Gregorian calendar (the "anonymous" algorithm)."""
+    a, b, c = year % 19, year // 100, year % 100
+    d, e = b // 4, b % 4
+    g = (b - (b + 8) // 25 + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    m = (32 + 2 * e + 2 * i - h - k) % 7
+    n = (a + 11 * h + 22 * m) // 451
+    month, day = divmod(h + m - 7 * n + 114, 31)
+    return date(year, month, day + 1)
+
+
+def _thanksgiving(year: int) -> date:
+    """The fourth Thursday of November (United States)."""
+    first = date(year, 11, 1)
+    return first + timedelta(days=(3 - first.weekday()) % 7 + 21)
+
+
+def holiday_emoji(day: date) -> str:
+    """The emoji for a holiday that falls on this day, or "" on other days."""
+    found = _FIXED_HOLIDAYS.get((day.month, day.day))
+    if found:
+        return found
+    if day == _easter(day.year):
+        return "\U0001f423"  # hatching chick
+    if day == _thanksgiving(day.year):
+        return "\U0001f983"  # turkey
+    return ""
+
+
+# --- news -------------------------------------------------------------------
+
+# Feeds that can be asked for by name. All answered without a key when added.
+NEWS_FEEDS = {
+    "BBC": "https://feeds.bbci.co.uk/news/rss.xml",
+    "BBC World": "https://feeds.bbci.co.uk/news/world/rss.xml",
+    "BBC Tech": "https://feeds.bbci.co.uk/news/technology/rss.xml",
+    "NPR": "https://feeds.npr.org/1001/rss.xml",
+    "NYT": "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml",
+    "CNBC": "https://www.cnbc.com/id/100003114/device/rss/rss.html",
+    "ESPN": "https://www.espn.com/espn/rss/news",
+    "Hacker News": "https://news.ycombinator.com/rss",
+    "Ars Technica": "https://feeds.arstechnica.com/arstechnica/index",
+    "The Verge": "https://www.theverge.com/rss/index.xml",
+    "TechCrunch": "https://techcrunch.com/feed/",
+}
+MAX_FEEDS = 6
+MAX_HEADLINES = 12
+DEFAULT_HEADLINES = 5
+MAX_HEADLINE_LENGTH = 140
+MAX_SOURCE_LENGTH = 20
+MAX_FILTER_WORDS = 20
+MAX_FEED_BYTES = 2_000_000
+NEWS_GAP = "     "  # between headlines that scroll past on one line
+_FEED_ACCEPT = "application/rss+xml, application/atom+xml, application/xml, text/xml, */*"
+_TAG = re.compile(r"<[^>]+>")
+
+
+@dataclass(frozen=True)
+class Feed:
+    name: str  # what the sign calls it; empty means "use the feed's own title"
+    url: str
+
+
+@dataclass(frozen=True)
+class Headline:
+    source: str
+    title: str
+
+
+def _feed_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+_FEEDS_BY_KEY = {_feed_key(name): Feed(name, url) for name, url in NEWS_FEEDS.items()}
+
+
+def parse_feeds(text: str | list[str]) -> list[Feed]:
+    """Turn "BBC, NPR" or lines of feed addresses into feeds.
+
+    Each entry is the name of a feed in ``NEWS_FEEDS`` or the http(s) address
+    of any RSS or Atom feed. Entries go on separate lines or are separated by
+    semicolons; names can also be separated by commas.
+    """
+    entries = re.split(r"[;\n]+", text) if isinstance(text, str) else [str(x) for x in text]
+    feeds: list[Feed] = []
+    for entry in entries:
+        entry = entry.strip()
+        if re.match(r"(?i)https?://", entry):
+            parts = urlsplit(entry)
+            if not parts.hostname or re.search(r"\s", entry):
+                raise ValueError(f"'{entry}' is not a web address.")
+            found = [Feed("", entry)]
+        elif "://" in entry:
+            raise ValueError("A feed's address must start with http:// or https://.")
+        else:
+            found = []
+            for name in entry.split(","):
+                if not name.strip():
+                    continue
+                feed = _FEEDS_BY_KEY.get(_feed_key(name))
+                if feed is None:
+                    raise ValueError(
+                        f"'{name.strip()}' is not a feed I know. Give the feed's web "
+                        f"address, or one of: {', '.join(NEWS_FEEDS)}."
+                    )
+                found.append(feed)
+        for feed in found:
+            if all(feed.url != other.url for other in feeds):
+                feeds.append(feed)
+    if not feeds:
+        raise ValueError("Give at least one news feed.")
+    if len(feeds) > MAX_FEEDS:
+        raise ValueError(f"At most {MAX_FEEDS} feeds at a time.")
+    return feeds
+
+
+def parse_words(text: str | list[str] | None) -> list[str]:
+    """Turn "Ravens, city council" into the words and phrases to look for."""
+    if not text:
+        return []
+    parts = re.split(r"[,;\n]+", text) if isinstance(text, str) else [str(x) for x in text]
+    words: list[str] = []
+    for part in parts:
+        word = " ".join(part.lower().split())
+        if word and word not in words:
+            words.append(word)
+    if len(words) > MAX_FILTER_WORDS:
+        raise ValueError(f"At most {MAX_FILTER_WORDS} words to filter by.")
+    return words
+
+
+def _mentions(title: str, words: list[str]) -> bool:
+    """Whether the title has any of the words, as whole words, in any case."""
+    return any(
+        re.search(rf"(?<!\w){re.escape(word)}(?!\w)", title, re.IGNORECASE) for word in words
+    )
+
+
+def _local(tag) -> str:
+    """An XML tag's name without its namespace."""
+    return tag.rsplit("}", 1)[-1].lower() if isinstance(tag, str) else ""
+
+
+def _child_text(element, name: str) -> str:
+    for child in element:
+        if _local(child.tag) == name:
+            return "".join(child.itertext())
+    return ""
+
+
+def _shorten(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 3]
+    if " " in cut[limit // 2 :]:
+        cut = cut[: cut.rindex(" ")]
+    return cut.rstrip(" ,;:-") + "..."
+
+
+def _clean(text: str) -> str:
+    """Feed text as plain words: no HTML, no line breaks, no markup braces."""
+    text = _TAG.sub(" ", html.unescape(text))
+    # Braces would be read as colour markers by the renderer.
+    text = text.replace("{", "(").replace("}", ")")
+    return " ".join(text.split())
+
+
+def parse_feed(data: bytes) -> tuple[str, list[str]]:
+    """Return an RSS or Atom feed's title and its headlines, newest first."""
+    try:
+        root = ElementTree.fromstring(data)
+    except ElementTree.ParseError as err:
+        raise SourceError("it is not an RSS or Atom feed") from err
+    kind = _local(root.tag)
+    if kind not in ("rss", "rdf", "feed"):
+        raise SourceError("it is not an RSS or Atom feed")
+    channel = root
+    if kind != "feed":
+        channel = next((child for child in root if _local(child.tag) == "channel"), root)
+    titles: list[str] = []
+    for element in root.iter():
+        if _local(element.tag) in ("item", "entry"):
+            title = _shorten(_clean(_child_text(element, "title")), MAX_HEADLINE_LENGTH)
+            if title and title not in titles:
+                titles.append(title)
+    return _clean(_child_text(channel, "title")), titles
+
+
+async def fetch_feed(session: aiohttp.ClientSession, feed: Feed) -> list[Headline]:
+    """Fetch one feed's headlines, in the feed's order."""
+    host = urlsplit(feed.url).hostname or feed.url
+    try:
+        async with session.get(
+            feed.url,
+            headers={"User-Agent": USER_AGENT, "Accept": _FEED_ACCEPT},
+            timeout=TIMEOUT,
+        ) as response:
+            if response.status != 200:
+                raise SourceError(f"the server answered {response.status}")
+            chunks: list[bytes] = []
+            size = 0
+            async for chunk in response.content.iter_chunked(65536):
+                size += len(chunk)
+                if size > MAX_FEED_BYTES:
+                    raise SourceError("the feed is too large")
+                chunks.append(chunk)
+        title, titles = parse_feed(b"".join(chunks))
+    except SourceError as err:
+        raise SourceError(f"No headlines from {feed.name or host}: {err}.") from err
+    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+        raise SourceError(
+            f"No headlines from {feed.name or host}: {str(err) or type(err).__name__}."
+        ) from err
+    source = feed.name or _shorten(title or host.removeprefix("www."), MAX_SOURCE_LENGTH)
+    return [Headline(source, title) for title in titles]
+
+
+async def fetch_headlines(
+    session: aiohttp.ClientSession,
+    feeds: list[Feed],
+    count: int = DEFAULT_HEADLINES,
+    only: list[str] | None = None,
+    skip: list[str] | None = None,
+) -> list[Headline]:
+    """The newest ``count`` headlines, taking turns between the feeds.
+
+    ``only`` keeps headlines that mention any of its words; ``skip`` drops
+    those that mention any of its words. A feed that fails is left out as
+    long as another one works.
+    """
+    per_feed: list[list[Headline]] = []
+    errors: list[str] = []
+    for feed in feeds:
+        try:
+            found = await fetch_feed(session, feed)
+        except SourceError as err:
+            errors.append(str(err))
+            continue
+        per_feed.append(
+            [
+                item
+                for item in found
+                if (not only or _mentions(item.title, only))
+                and not (skip and _mentions(item.title, skip))
+            ]
+        )
+    if not per_feed:
+        raise SourceError(" ".join(errors))
+    chosen: list[Headline] = []
+    for row in range(max(len(items) for items in per_feed)):
+        for items in per_feed:
+            if row < len(items) and len(chosen) < count:
+                if all(items[row].title != other.title for other in chosen):
+                    chosen.append(items[row])
+    if not chosen:
+        if only or skip:
+            raise SourceError("No headline matches the words you filtered by.")
+        raise SourceError("The feeds have no headlines right now.")
+    return chosen
+
+
+def headline_text(item: Headline, show_source: bool = True) -> str:
+    """One headline, with where it is from in colour in front."""
+    if show_source and item.source:
+        return f"{{{WARM}}}{item.source}{{}} {item.title}"
+    return item.title
+
+
+def news_ticker_text(items: list[Headline], show_source: bool = True) -> str:
+    """Every headline on one line, to scroll past."""
+    if show_source:
+        return NEWS_GAP.join(headline_text(item) for item in items)
+    return f"{NEWS_GAP}{{{WARM}}}*{{}}{NEWS_GAP}".join(item.title for item in items)
 
 
 # --- weather ----------------------------------------------------------------
@@ -740,9 +1034,11 @@ def world_clock_columns(pages: list[list[ClockPlace]], now: datetime) -> list[st
         if len(places) == 1:
             place = places[0]
             local = now.astimezone(ZoneInfo(place.timezone))
+            holiday = holiday_emoji(local.date())
             texts.append(
                 f"{{{COOL}}}{place.label}{{}} {_clock_time(place, now)}\n"
-                f"{local:%a %b} {local.day}"
+                + (f"{holiday} " if holiday else "")
+                + f"{local:%a %b} {local.day}"
             )
         else:
             texts.append(

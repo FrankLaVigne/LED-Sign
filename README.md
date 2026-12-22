@@ -2,7 +2,7 @@
 
 Control a Bluetooth full-colour LED window sign from your own code. The sign is a 32" × 6" P5 RGB panel (144 × 24 pixels, CoolLEDUX family) that normally runs from the CoolLED1248 phone app. The plan is to push live content to it on a schedule: weather, stock quotes, images and graphics.
 
-> **Status:** working. A web app, a command line and an MCP server can put messages, emoji, clocks, a stock ticker, weather and a countdown on the sign. See [NOTES.md](NOTES.md) for the research behind it.
+> **Status:** working. A web app, a command line and an MCP server can put messages, emoji, clocks, a stock ticker, weather, news headlines and a countdown on the sign. See [NOTES.md](NOTES.md) for the research behind it.
 
 ## Requirements
 
@@ -24,14 +24,17 @@ Then open <http://127.0.0.1:8000>. The page has a live preview of the sign and o
 | Clock | The time and date, or a world clock for the cities you list: up to three side by side per screen, a city by itself with its date, or all of them scrolling. |
 | Stocks | A scrolling ticker: price and the day's change in green or red. |
 | Weather | An icon, the temperature, and today's high and low, for one or more towns or postal codes. Optional extra pages show the next 24 hours, a 3-day outlook, sunrise and sunset, high and low tide (United States coasts) and the phase of the moon, and it can take turns with the clock. |
+| News | The newest headlines from RSS or Atom feeds: pick from a few named feeds or paste any feed's address. Headlines take turns, on one line or split over two lines of smaller letters, or all scroll past on one line, and can be kept or left out by the words they mention. |
 | Countdown | The number of days left until a date. |
-| Loop | Your own list of pages (messages, clock, weather, countdown, stocks, world clock) that take turns, each for the number of seconds you choose. |
+| Loop | Your own list of pages (messages, clock, weather, countdown, stocks, news, world clock) that take turns, each for the number of seconds you choose. |
+
+On a holiday the clock and a city's own world clock screen show an emoji next to the day, and a countdown to a holiday shows one at the left: New Year's Eve and Day, Valentine's Day, St Patrick's Day, Easter, the Fourth of July, Halloween, Thanksgiving (United States), Christmas Eve and Christmas.
 
 Everything except a plain message keeps itself up to date for as long as the web app is running. The bar under the preview says what is running, and its "Stop updating" button freezes the sign on what it shows. Sending a message also stops whatever was running.
 
 By default only this computer can open the page. `uv run sign-web --host 0.0.0.0` lets other devices on your network use it, such as a phone. There is no password, so anyone on that network can then change the sign.
 
-The emoji list in `src/led_sign/emoji_data.json` is built from Unicode's `emoji-test.txt` (Unicode License v3) by `tools/build_emoji_data.py`. Stock prices come from Yahoo Finance's unofficial chart endpoint and can be delayed. Weather and place lookups come from [Open-Meteo](https://open-meteo.com/). Tide times come from [NOAA](https://tidesandcurrents.noaa.gov/), which covers United States coasts only; the nearest station within 80 km is used. The phase of the moon is worked out on your computer from the average length of the lunar cycle, so the date of the next full or new moon can be a day out. None of these needs an account or a key.
+The emoji list in `src/led_sign/emoji_data.json` is built from Unicode's `emoji-test.txt` (Unicode License v3) by `tools/build_emoji_data.py`. Stock prices come from Yahoo Finance's unofficial chart endpoint and can be delayed. Weather and place lookups come from [Open-Meteo](https://open-meteo.com/). Tide times come from [NOAA](https://tidesandcurrents.noaa.gov/), which covers United States coasts only; the nearest station within 80 km is used. The phase of the moon is worked out on your computer from the average length of the lunar cycle, so the date of the next full or new moon can be a day out. News headlines are read from the feeds you choose; the app fetches whatever address you give it, at most every minute. None of these needs an account or a key.
 
 ## Command line
 
@@ -49,6 +52,7 @@ uv run sign --stocks "AAPL, MSFT"          # stock ticker
 uv run sign --weather "Baltimore; 90210" --with-clock
 uv run sign --weather Baltimore --forecast --outlook   # add next 24 hours and 3 days
 uv run sign --weather Baltimore --sun --tides --moon   # add sunrise, tides and the moon
+uv run sign --news "BBC, NPR" --only "Ravens, Orioles"   # headlines, filtered
 uv run sign --countdown 2027-01-01 --label "New Year"
 uv run sign --preview out.png "Hi"         # draw to a file instead of the sign
 uv run sign --scan                         # list the signs in range
@@ -58,7 +62,7 @@ The modes from `--clock` down to `--countdown` run until you press Ctrl-C. `uv r
 
 ## MCP server for AI agents
 
-`uv run sign-mcp` is an [MCP](https://modelcontextprotocol.io/) server with tools to show a message, the clock, a world clock, stocks, weather, a countdown or a loop of pages, to stop updates, and to read the sign's status. It talks to the web app, so `uv run sign-web` has to be running. Set `LED_SIGN_URL` if the web app is not at `http://127.0.0.1:8000`.
+`uv run sign-mcp` is an [MCP](https://modelcontextprotocol.io/) server with tools to show a message, the clock, a world clock, stocks, weather, news headlines, a countdown or a loop of pages, to stop updates, and to read the sign's status. It talks to the web app, so `uv run sign-web` has to be running. Set `LED_SIGN_URL` if the web app is not at `http://127.0.0.1:8000`.
 
 The repo's `.mcp.json` registers it for Claude Code when you work in this folder. For another client, point it at:
 
