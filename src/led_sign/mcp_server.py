@@ -7,7 +7,9 @@ accepts one connection and the web app holds it. Start the web app first
 
 from __future__ import annotations
 
+import base64
 import os
+from pathlib import Path
 
 import aiohttp
 from mcp.server.mcpserver import MCPServer
@@ -91,6 +93,31 @@ async def show_message(
 
 
 @server.tool()
+async def show_image(path: str, fit: str = "fit", background: str = "black", speed: int = 225) -> str:
+    """Show a picture file (PNG, JPEG, GIF, WebP or BMP) on the sign.
+
+    path is a file on this computer, or an http(s) address of a picture. fit is "fit" (all of it, with bars at
+    the sides), "fill" (cover the sign, cropping what sticks out), "stretch"
+    or "scroll" (as tall as the sign, scrolling left if it is wider). The
+    sign is 144 by 24 pixels, so wide, simple pictures work best.
+    """
+    if path.lower().startswith(("http://", "https://")):
+        picture = {"url": path}
+    else:
+        try:
+            data = Path(path).expanduser().read_bytes()
+        except OSError as err:
+            raise RuntimeError(f"Cannot read {path}: {err.strerror or err}") from None
+        picture = {"image": base64.b64encode(data).decode()}
+    body = {
+        **picture,
+        "fit": fit,
+        **_style("white", background, "auto", speed),
+    }
+    return _summary(await _call("POST", "/api/image", body))
+
+
+@server.tool()
 async def show_clock(color: str = "white", background: str = "black") -> str:
     """Show the time and date, kept up to date every minute."""
     return _summary(await _call("POST", "/api/clock", _style(color, background)))
@@ -124,13 +151,19 @@ async def show_weather(
     sun: bool = False,
     tides: bool = False,
     moon: bool = False,
+    hourly: bool = False,
+    hourly_step: int = 1,
+    daylight: bool = False,
 ) -> str:
     """Show the current weather with an icon and today's high and low.
 
     forecast adds a page for the next 24 hours and outlook a page for the
     next three days, after each place's current weather. sun adds sunrise
     and sunset, tides the next high and low tide (United States coasts only,
-    from NOAA), and moon one page with the moon's phase.
+    from NOAA), and moon one page with the moon's phase. hourly adds the
+    next 36 hours, four hours to a page with an icon and temperature each,
+    hourly_step (1, 2 or 3) hours apart: 9, 5 or 3 pages per place. daylight adds the hours and minutes
+    of daylight today and tomorrow.
 
     locations are towns or postal codes, such as ["Baltimore, Maryland",
     "90210"]. Several places are shown in turn. unit is "F" or "C".
@@ -145,6 +178,9 @@ async def show_weather(
         "sun": sun,
         "tides": tides,
         "moon": moon,
+        "hourly": hourly,
+        "daylight": daylight,
+        "hourly_step": hourly_step,
         "refresh_minutes": refresh_minutes,
         **_style("white", "black"),
     }
@@ -257,7 +293,8 @@ async def show_loop(items: list[dict], seconds: float = 15) -> str:
     {"type": "clock"},
     {"type": "weather", "place": "Baltimore", "unit": "F", "view": "now"}
       (view is "now", "next24" for the next 24 hours, "outlook" for 3 days,
-      "sun" for sunrise and sunset, or "tides" for United States coasts),
+      "sun" for sunrise and sunset, "daylight" for the hours of daylight
+      today and tomorrow, or "tides" for United States coasts),
     {"type": "moon"},
     {"type": "quote"} (the quote of the day),
     {"type": "countdown", "date": "YYYY-MM-DD", "label": "..."},
@@ -268,6 +305,37 @@ async def show_loop(items: list[dict], seconds: float = 15) -> str:
     """
     body = {"items": items, "seconds": seconds, **_style("white", "black")}
     return _summary(await _call("POST", "/api/loop", body))
+
+
+@server.tool()
+async def pin_time(
+    side: str = "right",
+    size: str = "quarter",
+    place: str = "",
+    unit: str = "F",
+    symbols: str = "",
+) -> str:
+    """Hold the time, and the temperature at a place, at one end of the sign.
+
+    Everything shown afterwards uses the rest of the sign and scrolls past the
+    pinned part. ``side`` is "left" or "right"; ``size`` is "quarter" or
+    "third" of the sign's width. ``place`` is a town or postal code for the
+    temperature; leave it empty to pin only the time. ``symbols`` (for
+    example "AAPL, MSFT") adds an area of the same size at the other end
+    showing those stocks one at a time, standing still. Use ``unpin_time`` to give the whole sign
+    back.
+    """
+    body = {
+        "enabled": True, "side": side, "size": size, "place": place, "unit": unit,
+        "symbols": symbols,
+    }
+    return _summary(await _call("POST", "/api/pin", body))
+
+
+@server.tool()
+async def unpin_time() -> str:
+    """Stop holding the time and temperature at one end of the sign."""
+    return _summary(await _call("POST", "/api/pin", {"enabled": False}))
 
 
 @server.tool()

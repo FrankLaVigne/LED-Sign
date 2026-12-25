@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import binascii
 import io
 import logging
 from datetime import date, datetime
@@ -16,7 +17,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import emoji, sources
+from . import emoji, render, sources
 from .controller import (
     DEFAULT_CLOCK_FORMAT,
     DEFAULT_DWELL,
@@ -75,6 +76,51 @@ async def _body(request: web.Request) -> dict:
     return data
 
 
+async def _image_bytes(controller: SignController, data: dict) -> bytes:
+    """The picture: uploaded as base64 or a data: address, or at a web address."""
+    encoded = data.get("image")
+    if not encoded and isinstance(data.get("url"), str) and data["url"].strip():
+        return await controller.fetch_picture(data["url"])
+    if not isinstance(encoded, str) or not encoded:
+        raise ValueError("Choose an image, or give the web address of one.")
+    if encoded.startswith("data:"):
+        encoded = encoded.partition(",")[2]
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("The image did not arrive whole. Try choosing it again.") from None
+
+
+def _picture_response(controller: SignController, rendered) -> web.Response:
+    buffer = io.BytesIO()
+    rendered.image.save(buffer, format="PNG")
+    width, height = controller.sign_size
+    pins = []
+    for area in controller.pin_pictures():
+        pin_buffer = io.BytesIO()
+        area.image.save(pin_buffer, format="PNG")
+        pins.append(
+            {
+                "side": area.side,
+                "width": area.width,
+                "image_width": area.image.width,
+                "scroll": area.scroll,
+                "image": "data:image/png;base64," + base64.b64encode(pin_buffer.getvalue()).decode(),
+            }
+        )
+    return web.json_response(
+        {
+            "pins": pins,
+            "image": "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode(),
+            "width": rendered.image.width,
+            "height": rendered.image.height,
+            "sign_width": width,
+            "sign_height": height,
+            "scroll": rendered.scroll,
+        }
+    )
+
+
 def _seconds(data: dict, key: str, default: float) -> float:
     """Read a refresh time given in minutes; return seconds."""
     value = data.get(key)
@@ -129,19 +175,53 @@ async def preview(request: web.Request) -> web.Response:
         )
     else:
         text = query.get("text", "")
-    rendered = controller.preview(text, _style(query))
-    buffer = io.BytesIO()
-    rendered.image.save(buffer, format="PNG")
-    width, height = controller.size
-    return web.json_response(
-        {
-            "image": "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode(),
-            "width": rendered.image.width,
-            "height": rendered.image.height,
-            "sign_width": width,
-            "sign_height": height,
-            "scroll": rendered.scroll,
-        }
+    return _picture_response(controller, controller.preview(text, _style(query)))
+
+
+async def pin(request: web.Request) -> web.Response:
+    """Hold the time and temperature at one end of the sign (and stocks at the other), or stop."""
+    controller = request.app[CONTROLLER]
+    data = await _body(request)
+    if data.get("enabled", True):
+        await controller.set_pin(
+            str(data.get("side") or "right"),
+            str(data.get("size") or "quarter"),
+            str(data.get("place") or ""),
+            str(data.get("unit") or "F"),
+            data.get("symbols") or "",
+        )
+    else:
+        await controller.clear_pin()
+    return web.json_response(controller.status())
+
+
+async def image(request: web.Request) -> web.Response:
+    controller = request.app[CONTROLLER]
+    data = await _body(request)
+    picture = await _image_bytes(controller, data)
+    await controller.show_image(picture, str(data.get("fit") or "fit"), _style(data))
+    return web.json_response(controller.status())
+
+
+async def image_preview(request: web.Request) -> web.Response:
+    """Draw an uploaded picture as it would be sent, without sending it."""
+    controller = request.app[CONTROLLER]
+    data = await _body(request)
+    rendered = controller.preview_image(
+        await _image_bytes(controller, data),
+        str(data.get("fit") or "fit"),
+        str(data.get("background") or "black"),
+    )
+    return _picture_response(controller, rendered)
+
+
+async def image_current(request: web.Request) -> web.Response:
+    """The uploaded picture the sign is showing now."""
+    controller = request.app[CONTROLLER]
+    if controller.picture is None:
+        raise web.HTTPNotFound()
+    return _picture_response(
+        controller, render.Rendered(controller.picture, controller.scrolling, 0, ())
     )
 
 
@@ -195,6 +275,9 @@ async def weather(request: web.Request) -> web.Response:
         sun=bool(data.get("sun")),
         tides=bool(data.get("tides")),
         moon=bool(data.get("moon")),
+        hourly=bool(data.get("hourly")),
+        daylight=bool(data.get("daylight")),
+        hourly_step=data.get("hourly_step") or 1,
     )
     return web.json_response(controller.status())
 
@@ -291,7 +374,8 @@ async def stop(request: web.Request) -> web.Response:
 
 
 def create_app(controller: SignController, *, locate_on_start: bool = True) -> web.Application:
-    app = web.Application(middlewares=[errors])
+    # Room for an uploaded photo, which arrives as base64 inside JSON.
+    app = web.Application(middlewares=[errors], client_max_size=render.MAX_IMAGE_BYTES * 3 // 2)
     app[CONTROLLER] = controller
     app.add_routes(
         [
@@ -300,6 +384,9 @@ def create_app(controller: SignController, *, locate_on_start: bool = True) -> w
             web.get("/api/preview", preview),
             web.get("/api/emoji", emoji_list),
             web.post("/api/message", message),
+            web.post("/api/image", image),
+            web.post("/api/image/preview", image_preview),
+            web.get("/api/image/current", image_current),
             web.post("/api/clock", clock),
             web.post("/api/worldclock", worldclock),
             web.post("/api/stocks", stocks),
@@ -309,6 +396,7 @@ def create_app(controller: SignController, *, locate_on_start: bool = True) -> w
             web.post("/api/quote", quote),
             web.post("/api/countdown", countdown),
             web.post("/api/loop", loop),
+            web.post("/api/pin", pin),
             web.post("/api/stop", stop),
         ]
     )

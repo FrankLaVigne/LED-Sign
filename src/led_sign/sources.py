@@ -31,6 +31,7 @@ _SYMBOL = re.compile(r"^[A-Z0-9.\-^=]{1,12}$")
 UP = "#00ff00"
 DOWN = "#ff0000"
 FLAT = "#aaaaaa"
+UNCHANGED = "#ffdd00"
 COOL = "#55aaff"
 WARM = "#ff8800"
 
@@ -137,6 +138,46 @@ def ticker_text(quotes: list[Quote]) -> str:
             f"{item.symbol} {_price(item.price)} {{{colour}}}{arrow}{abs(change):.2f}%{{}}"
         )
     return "    ".join(parts)
+
+
+def stock_tile_texts(quote: Quote) -> list[str]:
+    """Two short lines for a small area, widest first: the caller uses the first that fits.
+
+    The symbol, green when the stock is up on the day, red when down and
+    yellow when unchanged, over the change in percent.
+    """
+    change = quote.change_percent
+    if change is None:
+        return [f"{quote.symbol}\n{_price(quote.price)}", quote.symbol]
+    colour = UP if change > 0.005 else DOWN if change < -0.005 else UNCHANGED
+    top = f"{{{colour}}}{quote.symbol}{{}}"
+    return [f"{top}\n{change:+.2f}%", f"{top}\n{change:+.1f}%", f"{top}\n{change:+.0f}%"]
+
+
+# --- pictures ---------------------------------------------------------------
+
+
+async def fetch_picture(session: aiohttp.ClientSession, url: str, limit: int) -> bytes:
+    """Download a picture from a web address, up to ``limit`` bytes."""
+    url = url.strip()
+    if not re.match(r"(?i)https?://", url) or not urlsplit(url).hostname or re.search(r"\s", url):
+        raise ValueError("The image's address must start with http:// or https://.")
+    try:
+        async with session.get(
+            url, headers={"User-Agent": USER_AGENT, "Accept": "image/*,*/*"}, timeout=TIMEOUT
+        ) as response:
+            if response.status != 200:
+                raise SourceError(f"Could not get the image: the server answered {response.status}.")
+            chunks: list[bytes] = []
+            size = 0
+            async for chunk in response.content.iter_chunked(65536):
+                size += len(chunk)
+                if size > limit:
+                    raise SourceError("Could not get the image: the file is too large.")
+                chunks.append(chunk)
+            return b"".join(chunks)
+    except (aiohttp.ClientError, TimeoutError) as err:
+        raise SourceError(f"Could not get the image: {str(err) or type(err).__name__}.") from err
 
 
 # --- quote of the day -------------------------------------------------------
@@ -650,6 +691,14 @@ class DayOutlook:
 
 
 @dataclass(frozen=True)
+class HourOutlook:
+    time: datetime  # local to the place, without a zone
+    temperature: float
+    code: int
+    is_day: bool
+
+
+@dataclass(frozen=True)
 class Forecast:
     """The next 24 hours as one summary, and the days after today."""
 
@@ -660,9 +709,14 @@ class Forecast:
     code: int  # the roughest weather expected in the next 24 hours
     wet_chance: int | None  # highest chance of rain or snow, in percent
     days: tuple[DayOutlook, ...]
+    hours: tuple[HourOutlook, ...] = ()  # the next HOURLY_HOURS, hour by hour
 
 
 OUTLOOK_DAYS = 3
+SUMMARY_HOURS = 24
+HOURLY_HOURS = 36
+HOURLY_STEPS = (1, 2, 3)
+HOURS_PER_PAGE = 4
 # From this chance up, the 24-hour page names the chance instead of the sky.
 WET_CHANCE_SHOWN = 20
 
@@ -694,19 +748,33 @@ async def fetch_forecast(
             FORECAST_URL,
             latitude=f"{place.latitude:.4f}",
             longitude=f"{place.longitude:.4f}",
-            hourly="temperature_2m,weather_code,precipitation_probability",
-            forecast_hours="24",
+            hourly="temperature_2m,weather_code,precipitation_probability,is_day",
+            forecast_hours=str(HOURLY_HOURS),
             daily="weather_code,temperature_2m_max,temperature_2m_min",
             forecast_days=str(OUTLOOK_DAYS + 1),
             temperature_unit="fahrenheit" if unit == "F" else "celsius",
             timezone="auto",
         )
         hourly = data["hourly"]
-        temperatures = [float(value) for value in hourly["temperature_2m"] if value is not None]
-        codes = [int(value) for value in hourly["weather_code"] if value is not None]
+        day_flags = hourly.get("is_day") or []
+        hours = tuple(
+            HourOutlook(
+                time=datetime.fromisoformat(moment),
+                temperature=float(temperature),
+                code=int(code),
+                is_day=bool(day_flags[index]) if index < len(day_flags) else True,
+            )
+            for index, (moment, temperature, code) in enumerate(
+                zip(hourly["time"], hourly["temperature_2m"], hourly["weather_code"])
+            )
+            if temperature is not None and code is not None
+        )[:HOURLY_HOURS]
+        # The summary page covers only the first day of those hours.
+        temperatures = [hour.temperature for hour in hours[:SUMMARY_HOURS]]
+        codes = [hour.code for hour in hours[:SUMMARY_HOURS]]
         chances = [
             int(value)
-            for value in hourly.get("precipitation_probability") or []
+            for value in (hourly.get("precipitation_probability") or [])[:SUMMARY_HOURS]
             if value is not None
         ]
         daily = data["daily"]
@@ -730,6 +798,7 @@ async def fetch_forecast(
             code=max(codes, key=_roughness),
             wet_chance=max(chances) if chances else None,
             days=days,
+            hours=hours,
         )
     except SourceError as err:
         raise SourceError(f"Could not get the forecast for {place.name}: {err}.") from err
@@ -752,6 +821,29 @@ def next_day_text(forecast: Forecast) -> str:
         f"{{{COOL}}}L{round(forecast.low)}\u00b0{{}} {description}"
     ).strip()
     return f"{top}\n{bottom}"
+
+
+def _hour_label(moment: datetime) -> str:
+    return f"{moment.hour % 12 or 12}{'AM' if moment.hour < 12 else 'PM'}"
+
+
+def hourly_texts(forecast: Forecast, step: int = 1) -> list[str]:
+    """The coming hours, four to a page: the hour, then an icon and the temperature.
+
+    ``step`` is how many hours apart the columns are.
+    """
+    if step not in HOURLY_STEPS:
+        raise ValueError(f"The hours can be {', '.join(map(str, HOURLY_STEPS))} apart.")
+    columns = []
+    for hour in forecast.hours[::step]:
+        emoji = describe_weather(hour.code, hour.is_day)[1]
+        columns.append(
+            f"{_hour_label(hour.time)}\n{emoji}{{{WARM}}}{round(hour.temperature)}\u00b0{{}}"
+        )
+    return [
+        "{col}".join(columns[index : index + HOURS_PER_PAGE])
+        for index in range(0, len(columns), HOURS_PER_PAGE)
+    ]
 
 
 def outlook_text(forecast: Forecast) -> str:
@@ -779,6 +871,7 @@ class Sun:
     place: str
     sunrise: datetime  # local time at the place
     sunset: datetime
+    daylight: tuple[float, ...] = ()  # seconds of daylight today, then tomorrow
 
 
 async def fetch_sun(session: aiohttp.ClientSession, place: Place) -> Sun:
@@ -788,15 +881,20 @@ async def fetch_sun(session: aiohttp.ClientSession, place: Place) -> Sun:
             FORECAST_URL,
             latitude=f"{place.latitude:.4f}",
             longitude=f"{place.longitude:.4f}",
-            daily="sunrise,sunset",
+            daily="sunrise,sunset,daylight_duration",
             timezone="auto",
-            forecast_days="1",
+            forecast_days="2",
         )
         daily = data["daily"]
         return Sun(
             place=place.label or place.name,
             sunrise=datetime.fromisoformat(daily["sunrise"][0]),
             sunset=datetime.fromisoformat(daily["sunset"][0]),
+            daylight=tuple(
+                float(value)
+                for value in (daily.get("daylight_duration") or [])[:2]
+                if value is not None
+            ),
         )
     except SourceError as err:
         raise SourceError(f"Could not get the sunrise for {place.name}: {err}.") from err
@@ -812,6 +910,25 @@ def sun_text(sun: Sun) -> str:
         f"{{{WARM}}}{_short_time(sun.sunrise)}{{}} - "
         f"{{{COOL}}}{_short_time(sun.sunset)}{{}}"
     )
+
+
+def _hours_minutes(seconds: float) -> tuple[int, int]:
+    return divmod(round(seconds / 60), 60)
+
+
+def daylight_text(sun: Sun) -> str:
+    """How long the sun is up today and tomorrow, and how much that changes."""
+    if not sun.daylight:
+        raise SourceError(f"There is no length of day for {sun.place}.")
+    hours, minutes = _hours_minutes(sun.daylight[0])
+    text = f"{{icon:\u2600\ufe0f}}Today {hours}h {minutes}m"
+    if len(sun.daylight) > 1:
+        next_hours, next_minutes = _hours_minutes(sun.daylight[1])
+        text += f"\nTmw {next_hours}h {next_minutes}m"
+        change = (next_hours * 60 + next_minutes) - (hours * 60 + minutes)
+        if change:
+            text += f" {{{WARM if change > 0 else COOL}}}{change:+d}m{{}}"
+    return text
 
 
 # --- moon ---

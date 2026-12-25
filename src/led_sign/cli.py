@@ -56,6 +56,8 @@ def build_parser() -> argparse.ArgumentParser:
     live.add_argument("--columns", action="store_true", help="with --world-clock: three places side by side, standing still, instead of scrolling")
     live.add_argument("--with-clock", action="store_true", help="with --weather: take turns with the time and date")
     live.add_argument("--forecast", action="store_true", help="with --weather: add a page for the next 24 hours")
+    live.add_argument("--hourly", type=int, choices=(1, 2, 3), metavar="STEP", help="with --weather: add the next 36 hours, four to a page, STEP (1, 2 or 3) hours apart")
+    live.add_argument("--daylight", action="store_true", help="with --weather: add the hours and minutes of daylight today and tomorrow")
     live.add_argument("--sun", action="store_true", help="with --weather: add sunrise and sunset")
     live.add_argument("--tides", action="store_true", help="with --weather: add the next high and low tide (United States coasts)")
     live.add_argument("--moon", action="store_true", help="with --weather: add the phase of the moon")
@@ -68,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     layout = parser.add_mutually_exclusive_group()
     layout.add_argument("--scroll", action="store_true", help="always scroll the text")
     layout.add_argument("--static", action="store_true", help="never scroll; fail if the text does not fit")
+    parser.add_argument("--image", metavar="FILE", help="show a picture file instead of text")
+    parser.add_argument("--fit", choices=render.IMAGE_FITS, default="fit", help="with --image: fit (all of it), fill (crop to cover), stretch, or scroll (default: fit)")
     parser.add_argument("--speed", type=int, default=DEFAULT_SPEED, help=f"scroll speed, 0 to 255, higher is faster (default: {DEFAULT_SPEED})")
     parser.add_argument("--font", help="path to a .ttf or .otf font file")
     parser.add_argument("--address", help="Bluetooth address of the sign, if more than one is in range")
@@ -112,6 +116,17 @@ async def _once(args: argparse.Namespace, text: str) -> int:
     return 0
 
 
+async def _image(args: argparse.Namespace, data: bytes) -> int:
+    controller = await _connect(args)
+    try:
+        rendered = await controller.show_image(data, args.fit, _style(args))
+        moving = f"scrolling, {rendered.image.width} pixels wide" if rendered.scroll else "still"
+        print(f"Sent the image ({moving}).", file=sys.stderr)
+    finally:
+        await controller.close()
+    return 0
+
+
 async def _interactive(args: argparse.Namespace) -> int:
     controller = await _connect(args)
     print("Type a sentence and press Enter. An empty line or Ctrl-D quits.", file=sys.stderr)
@@ -151,6 +166,8 @@ async def _live(args: argparse.Namespace) -> int:
                 args.weather, style, args.unit, with_clock=args.with_clock,
                 forecast=args.forecast, outlook=args.outlook,
                 sun=args.sun, tides=args.tides, moon=args.moon,
+                hourly=bool(args.hourly), hourly_step=args.hourly or 1,
+                daylight=args.daylight,
             )
         elif args.quote:
             await controller.start_quote(style, view="scroll" if args.scroll else "screens")
@@ -253,12 +270,28 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("use only one of --ticker, --two-lines and --screens")
     if args.with_clock and not args.weather:
         parser.error("--with-clock goes with --weather")
-    if (args.forecast or args.outlook or args.sun or args.tides or args.moon) and not args.weather:
-        parser.error("--forecast, --outlook, --sun, --tides and --moon go with --weather")
+    if (args.forecast or args.outlook or args.sun or args.tides or args.moon or args.hourly or args.daylight) and not args.weather:
+        parser.error("--forecast, --hourly, --outlook, --sun, --daylight, --tides and --moon go with --weather")
 
     try:
         if args.scan:
             return asyncio.run(_scan())
+        if args.image:
+            if live or text.strip():
+                parser.error("--image cannot be used with text or a live mode")
+            try:
+                data = open(args.image, "rb").read()
+            except OSError as err:
+                raise ValueError(f"Cannot read {args.image}: {err.strerror or err}") from None
+            if args.preview:
+                width, height = DEFAULT_SIZE
+                rendered = render.render_image(
+                    render.open_image(data), width, height, args.fit, args.background
+                )
+                render.save_preview(rendered.image, args.preview)
+                print(f"Saved {args.preview}.", file=sys.stderr)
+                return 0
+            return asyncio.run(_image(args, data))
         if args.preview:
             if args.clock:
                 text = clock_text(args.clock_format, datetime.now())

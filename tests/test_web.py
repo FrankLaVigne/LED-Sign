@@ -131,3 +131,54 @@ def test_news_api(monkeypatch):
     assert "BBC" in names["feeds"]
     assert code == 200 and body["mode"] == "news" and body["pages"] == 3
     assert bad == [400, 400, 400, 400]
+
+
+def test_image_api_previews_sends_and_reports():
+    import base64
+    from io import BytesIO
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", (300, 50), (0, 255, 0)).save(buffer, format="PNG")
+    encoded = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+    async def test(client):
+        none = await client.get("/api/image/current")
+        shown = await client.post("/api/image/preview", json={"image": encoded, "fit": "scroll"})
+        sent = await client.post("/api/image", json={"image": encoded, "fit": "fill"})
+        now = await client.get("/api/image/current")
+        bad = [
+            (await client.post("/api/image", json=body)).status
+            for body in ({}, {"image": "!!!"}, {"image": "aGVsbG8="}, {"image": encoded, "fit": "x"}, {"url": "ftp://x/y.png"})
+        ]
+        await client.post("/api/stop", json={})
+        return none.status, await shown.json(), await sent.json(), await now.json(), bad, await (await client.get("/api/status")).json()
+
+    none, shown, sent, now, bad, after = with_client(test)
+    assert none == 404
+    assert shown["scroll"] is False and shown["width"] == 144
+    assert sent["mode"] == "image" and sent["detail"] == "fill" and sent["text"] == ""
+    assert now["width"] == 144 and len(fakes.FakeSign.sent) == 1
+    assert bad == [400, 400, 400, 400, 400]
+    assert after["mode"] == "image"  # stopping does not forget a still picture
+
+
+def test_pin_api_sets_and_clears_and_shows_in_the_preview():
+    async def go():
+        from aiohttp.test_utils import TestClient, TestServer
+
+        fakes.reset()
+        controller = ctl.SignController(find_sign=fakes.find_sign, make_sign=fakes.FakeSign)
+        async with TestClient(TestServer(web.create_app(controller, locate_on_start=False))) as client:
+            on = await (await client.post("/api/pin", json={"side": "right", "size": "quarter"})).json()
+            shown = await (await client.get("/api/preview", params={"text": "Hi"})).json()
+            bad = await client.post("/api/pin", json={"side": "up"})
+            off = await (await client.post("/api/pin", json={"enabled": False})).json()
+            plain = await (await client.get("/api/preview", params={"text": "Hi"})).json()
+            return on, shown, bad.status, off, plain
+
+    on, shown, bad, off, plain = asyncio.run(go())
+    assert on["pin"] == {"side": "right", "size": "quarter", "place": "", "unit": "F", "symbols": ""}
+    assert shown["pins"][0]["width"] == 36 and shown["pins"][0]["side"] == "right" and shown["width"] == 108 and shown["sign_width"] == 144
+    assert bad == 400
+    assert off["pin"] is None and plain["pins"] == [] and plain["width"] == 144

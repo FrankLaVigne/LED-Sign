@@ -202,3 +202,31 @@ def test_split_screens_makes_still_two_line_screens():
         assert not render.render_text(screen, 144, 24).scroll
     assert render.split_screens("Hi there", 144, 24) == ["Hi there"]
     assert render.split_screens("W" * 80, 144, 24) == ["W" * 80]
+
+
+def test_render_image_fits_fills_stretches_and_scrolls():
+    from io import BytesIO
+    from PIL import Image
+
+    wide = Image.new("RGB", (800, 100), (255, 0, 0))
+    buffer = BytesIO()
+    wide.save(buffer, format="PNG")
+    source = render.open_image(buffer.getvalue())
+
+    fit = render.render_image(source, 144, 24, "fit", "blue")
+    assert fit.image.size == (144, 24) and not fit.scroll
+    assert fit.image.getpixel((72, 12)) == (255, 0, 0)
+    assert fit.image.getpixel((72, 0)) == (0, 0, 255)  # bars above and below: 800x100 becomes 144x18
+    fill = render.render_image(source, 144, 24, "fill")
+    assert fill.image.size == (144, 24) and fill.image.getpixel((0, 0)) == (255, 0, 0)
+    assert render.render_image(source, 144, 24, "stretch").image.getpixel((143, 23)) == (255, 0, 0)
+    scroll = render.render_image(source, 144, 24, "scroll")
+    assert scroll.scroll and scroll.image.size == (192, 24)
+    tall = render.render_image(Image.new("RGB", (10, 100), "white"), 144, 24, "scroll")
+    assert not tall.scroll and tall.image.size == (144, 24)
+
+    for bad in (b"not a picture", b""):
+        with pytest.raises(ValueError):
+            render.open_image(bad)
+    with pytest.raises(ValueError):
+        render.render_image(source, 144, 24, "sideways")

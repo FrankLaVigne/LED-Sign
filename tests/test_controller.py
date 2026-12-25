@@ -1,5 +1,5 @@
 import asyncio
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -238,7 +238,11 @@ def test_weather_can_add_forecast_and_outlook_pages(monkeypatch):
 
     async def fetch_forecast(session, place, unit):
         days = tuple(sources.DayOutlook(date(2026, 12, 21 + i), 50, 30, 3) for i in range(3))
-        return sources.Forecast("Baltimore", unit, 52, 34, 63, 80, days)
+        hours = tuple(
+            sources.HourOutlook(datetime(2026, 12, 21, 9) + timedelta(hours=n), 40 + n, 3, True)
+            for n in range(36)
+        )
+        return sources.Forecast("Baltimore", unit, 52, 34, 63, 80, days, hours)
 
     monkeypatch.setattr(sources, "find_place", find_place)
     monkeypatch.setattr(sources, "fetch_weather", fetch_weather)
@@ -253,6 +257,10 @@ def test_weather_can_add_forecast_and_outlook_pages(monkeypatch):
         for _ in range(40):
             await asyncio.sleep(0.01)
             seen.add(c.status()["text"])
+        await c.start_weather("Baltimore", hourly=True, hourly_step="3")
+        assert c.pages == 4 and "with hourly" in c.detail  # now, then 12 hours in threes
+        with pytest.raises(ValueError):
+            await c.start_weather("Baltimore", hourly=True, hourly_step=4)
         await c.start_loop([{"type": "weather", "place": "x", "view": "outlook"}])
         outlook = c.status()
         with pytest.raises(ValueError):
@@ -315,7 +323,7 @@ def test_weather_can_add_sun_tides_and_moon(monkeypatch):
         return sources.Weather("Baltimore", 40, 50, 30, 3, True, unit)
 
     async def fetch_sun(session, place):
-        return sources.Sun("Baltimore", datetime(2026, 12, 20, 7, 22), datetime(2026, 12, 20, 16, 46))
+        return sources.Sun("Baltimore", datetime(2026, 12, 20, 7, 22), datetime(2026, 12, 20, 16, 46), (33960.0, 34085.0))
 
     async def find_tide_station(session, place):
         calls.append("station")
@@ -335,6 +343,8 @@ def test_weather_can_add_sun_tides_and_moon(monkeypatch):
 
     async def go():
         c = make()
+        await c.start_weather("Baltimore", daylight=True)
+        assert c.pages == 2 and "with daylight" in c.detail
         await c.start_weather("Baltimore", sun=True, tides=True, moon=True, dwell=0.01)
         first = c.status()
         seen = set()
@@ -442,3 +452,97 @@ def test_daily_quote_falls_back_to_the_second_service(monkeypatch):
 
     monkeypatch.setattr(sources, "_get_json", get_json)
     assert run(sources.fetch_daily_quote(None)) == sources.DailyQuote("Stay (curious).", "Someone")
+
+
+def test_pin_holds_the_time_and_temperature_beside_everything_else(monkeypatch):
+    async def find_place(session, query):
+        return sources.Place("Baltimore", 39.29, -76.61)
+
+    async def fetch_weather(session, place, unit):
+        return sources.Weather("Baltimore", 40.4, 50, 30, 3, True, unit)
+
+    async def fetch_quotes(session, symbols):
+        return [sources.Quote(symbol, 110.0, 100.0) for symbol in symbols], []
+
+    monkeypatch.setattr(sources, "find_place", find_place)
+    monkeypatch.setattr(sources, "fetch_weather", fetch_weather)
+    monkeypatch.setattr(sources, "fetch_quotes", fetch_quotes)
+
+    async def go():
+        c = make()
+        await c.show_message("Hello")
+        whole = c.size
+        await c.set_pin("left", "third", "Baltimore")
+        when = datetime(2026, 12, 24, 19, 5)
+        (pinned,) = c.pin_pictures(when)
+        text = c._pin_text(when)
+        size, status = c.size, c.status()
+        await c.set_pin("right", "quarter", "", "F", "aapl, msft")
+        stocks = c.size, c.pin_pictures(when), c.status()["pin"]["symbols"]
+        long = await c.show_message("word " * 40)
+        with pytest.raises(ValueError):
+            await c.set_pin("top")
+        await c.clear_pin()
+        await c.close()
+        return whole, size, pinned, text, status, long, c.size, stocks
+
+    whole, size, pinned, text, status, long, after, stocks = run(go())
+    assert whole == (144, 24) and size == (96, 24) and after == (144, 24)
+    assert pinned.image.size == (48, 24) and pinned.side == "left" and not pinned.scroll
+    assert text.startswith("7:05\n") and "40\u00b0" in text
+    assert status["pin"] == {
+        "side": "left", "size": "third", "place": "Baltimore", "unit": "F", "symbols": ""
+    }
+    area, (clock, tiles), symbols = stocks
+    assert area == (72, 24) and symbols == "AAPL, MSFT"
+    assert clock.side == "right" and tiles.side == "left"
+    assert not tiles.scroll and tiles.width == 36 and tiles.image.size == (36, 24)
+    assert long.scroll
+    # the message, again for each of the two pins, the long one, and it again without
+    assert len(fakes.FakeSign.sent) == 5
+
+
+def test_stock_tiles_get_shorter_until_they_fit():
+    up = sources.stock_tile_texts(sources.Quote("AAPL", 110.0, 100.0))
+    down = sources.stock_tile_texts(sources.Quote("GOOGL", 90.0, 100.0))
+    flat = sources.stock_tile_texts(sources.Quote("IBM", 100.0, 100.0))
+    assert up[0] == f"{{{sources.UP}}}AAPL{{}}\n+10.00%"
+    assert down[0] == f"{{{sources.DOWN}}}GOOGL{{}}\n-10.00%"
+    assert down[-1].endswith("\n-10%")
+    assert flat[0] == f"{{{sources.UNCHANGED}}}IBM{{}}\n+0.00%"
+    assert sources.stock_tile_texts(sources.Quote("X", 5.0, None))[-1] == "X"
+
+
+def test_pinned_transfer_has_two_areas_side_by_side():
+    from led_sign import lzss, protocol, render
+
+    rendered = render.render_text("Hello", 108, 24, layout="static")
+    still = render.render_text("7:05", 36, 24, layout="static").image
+    wide = render.render_text("AAPL MSFT NVDA", 36, 24, layout="scroll").image
+    captured = []
+    real = protocol.program_transfer
+
+    def spy(contents):
+        captured.extend(contents)
+        return real(contents)
+
+    protocol.program_transfer, restore = spy, real
+    try:
+        ctl.build_transfer(rendered, fakes.INFO, 225, 1, [ctl.Pinned(still, "right", 36)])
+        ctl.build_transfer(rendered, fakes.INFO, 225, 2, [ctl.Pinned(still, "left", 36)])
+        narrow = render.render_text("Hello", 72, 24, layout="static")
+        ctl.build_transfer(
+            narrow, fakes.INFO, 225, 3,
+            [ctl.Pinned(wide, "left", 36, scroll=True), ctl.Pinned(still, "right", 36)],
+        )
+    finally:
+        protocol.program_transfer = restore
+
+    def area(block):  # start column, width
+        return int.from_bytes(block[13:15], "big"), int.from_bytes(block[17:19], "big")
+
+    # mode byte: 2 scrolls, 1 stands still
+    assert [block[21] for block in captured[4:]] == [1, 2, 1]
+    assert [area(block) for block in captured] == [
+        (0, 108), (108, 36), (36, 108), (0, 36), (36, 72), (0, 36), (108, 36)
+    ]

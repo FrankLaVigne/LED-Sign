@@ -290,3 +290,38 @@ def test_holiday_emoji():
     assert sources.holiday_emoji(date(2027, 3, 28)) == "\U0001f423"  # Easter 2027
     assert sources.holiday_emoji(date(2026, 4, 5)) == "\U0001f423"
     assert sources.holiday_emoji(date(2026, 12, 22)) == ""
+
+
+def test_hourly_texts_put_four_hours_on_a_page():
+    from datetime import datetime as dt, timedelta
+
+    start = dt(2026, 12, 22, 22)
+    hours = tuple(
+        sources.HourOutlook(start + timedelta(hours=n), 40.4 + n, 0, n > 8) for n in range(36)
+    )
+    forecast = sources.Forecast("Baltimore", "F", 52, 34, 0, None, (), hours)
+    every = sources.hourly_texts(forecast)
+    assert len(every) == 9 and all(page.count("{col}") == 3 for page in every)
+    assert every[0].startswith("10PM\n") and "{#ff8800}40\u00b0{}" in every[0]
+    assert "{col}12AM\n" in every[0]
+    for page in every:
+        assert not render.render_text(page, 144, 24).scroll
+    third = sources.hourly_texts(forecast, 3)
+    assert len(third) == 3 and third[0].split("{col}")[1].startswith("1AM\n")
+    assert len(sources.hourly_texts(forecast, 2)) == 5
+    with pytest.raises(ValueError):
+        sources.hourly_texts(forecast, 5)
+
+
+def test_daylight_text():
+    from datetime import datetime as dt
+
+    sun = sources.Sun("DC", dt(2026, 12, 22, 7, 23), dt(2026, 12, 22, 16, 50), (33960.0, 34085.0))
+    assert sources.daylight_text(sun) == "{icon:\u2600\ufe0f}Today 9h 26m\nTmw 9h 28m {#ff8800}+2m{}"
+    same = sources.Sun("DC", sun.sunrise, sun.sunset, (33960.0, 33965.0))
+    assert sources.daylight_text(same).endswith("Tmw 9h 26m")
+    shorter = sources.Sun("DC", sun.sunrise, sun.sunset, (36000.0, 35880.0))
+    assert sources.daylight_text(shorter).endswith("Tmw 9h 58m {#55aaff}-2m{}")
+    assert not render.render_text(sources.daylight_text(shorter), 144, 24).scroll
+    with pytest.raises(sources.SourceError):
+        sources.daylight_text(sources.Sun("DC", sun.sunrise, sun.sunset))

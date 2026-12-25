@@ -9,7 +9,7 @@ from pathlib import Path
 
 from io import BytesIO
 
-from PIL import Image, ImageColor, ImageDraw, ImageFont
+from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
 
 try:  # HarfBuzz joins multi-part emoji (flags, skin tones, families) into one picture.
     import uharfbuzz as hb
@@ -732,6 +732,80 @@ def render_text(
             return Rendered(image, True, size, tuple(lines))
     image, size = _draw_scroll(text, font_path, width, height, fill, back)
     return Rendered(image, True, size, (text,))
+
+
+IMAGE_FITS = ("fit", "fill", "stretch", "scroll")
+MAX_IMAGE_BYTES = 12_000_000
+MAX_IMAGE_PIXELS = 50_000_000
+
+
+def open_image(data: bytes) -> Image.Image:
+    """Decode an uploaded picture (PNG, JPEG, GIF, WebP, BMP). Raises ValueError."""
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ValueError("The image file is too large.")
+    try:
+        image = Image.open(BytesIO(data))
+        if image.width * image.height > MAX_IMAGE_PIXELS:
+            raise ValueError("The image has too many pixels.")
+        image.seek(0)  # an animation is shown as its first frame
+        image = ImageOps.exif_transpose(image)  # turn phone photos the right way up
+        return image.convert("RGBA")
+    except ValueError:
+        raise
+    except (OSError, SyntaxError, EOFError, Image.DecompressionBombError) as err:
+        raise ValueError("That file is not an image this app can read.") from err
+
+
+def render_image(
+    source: Image.Image, width: int, height: int, fit: str = "fit", background: str = "black"
+) -> Rendered:
+    """Scale a picture for the sign.
+
+    ``fit`` shows all of it with bars at the sides, ``fill`` covers the sign
+    and crops what sticks out, ``stretch`` squeezes it to the sign's shape,
+    and ``scroll`` makes it as tall as the sign and scrolls it if it is then
+    wider than the sign.
+    """
+    if fit not in IMAGE_FITS:
+        raise ValueError(f"fit must be one of {', '.join(IMAGE_FITS)}.")
+    back = ImageColor.getrgb(background)[:3]
+    source = source.convert("RGBA")
+    if source.width < 1 or source.height < 1:
+        raise ValueError("The image is empty.")
+
+    def scaled(new_width: int, new_height: int) -> Image.Image:
+        size = (max(1, new_width), max(1, new_height))
+        # Enlarged pixel art keeps hard edges; photos made smaller are smoothed.
+        growing = size[0] >= source.width and size[1] >= source.height
+        return source.resize(size, Image.NEAREST if growing else Image.LANCZOS)
+
+    if fit == "stretch":
+        picture, canvas_width = scaled(width, height), width
+    elif fit == "scroll":
+        picture = scaled(round(source.width * height / source.height), height)
+        if picture.width > MAX_SCROLL_WIDTH:
+            raise ValueError(
+                "The image is too wide to scroll: scaled to the sign's height it is "
+                f"{picture.width} pixels wide and the limit is {MAX_SCROLL_WIDTH}."
+            )
+        canvas_width = max(width, picture.width)
+    else:
+        pick = max if fit == "fill" else min
+        ratio = pick(width / source.width, height / source.height)
+        picture, canvas_width = scaled(round(source.width * ratio), round(source.height * ratio)), width
+    canvas = Image.new("RGBA", (canvas_width, height), (*back, 255))
+    canvas.alpha_composite(
+        picture.crop(
+            (
+                max(0, (picture.width - canvas_width) // 2),
+                max(0, (picture.height - height) // 2),
+                max(0, (picture.width - canvas_width) // 2) + min(picture.width, canvas_width),
+                max(0, (picture.height - height) // 2) + min(picture.height, height),
+            )
+        ),
+        (max(0, (canvas_width - picture.width) // 2), max(0, (height - picture.height) // 2)),
+    )
+    return Rendered(canvas.convert("RGB"), canvas_width > width, 0, ())
 
 
 def _to_4bit(value: int) -> int:

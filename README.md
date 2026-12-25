@@ -21,15 +21,18 @@ Then open <http://127.0.0.1:8000>. The page has a live preview of the sign and o
 | Tab | What it shows |
 |---|---|
 | Message | Text and emoji, in any colour. "More emoji…" opens a searchable picker with every emoji your computer can draw, including flags and skin tones. Text that fits stays still on one or two lines; longer text scrolls left. |
+| Image | A picture from your device or from a web address, scaled to show all of it, to fill the sign, stretched, or scrolling past. |
 | Clock | The time and date, or a world clock for the cities you list: up to three side by side per screen, a city by itself with its date, or all of them scrolling. |
 | Stocks | A scrolling ticker: price and the day's change in green or red. |
-| Weather | An icon, the temperature, and today's high and low, for one or more towns or postal codes. Optional extra pages show the next 24 hours, a 3-day outlook, sunrise and sunset, high and low tide (United States coasts) and the phase of the moon, and it can take turns with the clock. |
+| Weather | An icon, the temperature, and today's high and low, for one or more towns or postal codes. Optional extra pages show the next 24 hours, the next 36 hours hour by hour, a 3-day outlook, sunrise and sunset, the hours of daylight today and tomorrow, high and low tide (United States coasts) and the phase of the moon, and it can take turns with the clock. |
 | News | The newest headlines from RSS or Atom feeds: pick from a few named feeds or paste any feed's address. Headlines take turns, on one line or split over two lines of smaller letters, fill the whole sign with two still lines a screen at a time, or all scroll past on one line, and can be kept or left out by the words they mention. |
 | Quote | The quote of the day and who said it, on still two-line screens or scrolling. |
 | Countdown | The number of days left until a date. |
 | Loop | Your own list of pages (messages, clock, weather, countdown, stocks, news, quote of the day, world clock) that take turns, each for the number of seconds you choose. |
 
 On a holiday the clock and a city's own world clock screen show an emoji next to the day, and a countdown to a holiday shows one at the left: New Year's Eve and Day, Valentine's Day, St Patrick's Day, Easter, the Fourth of July, Halloween, Thanksgiving (United States), Christmas Eve and Christmas.
+
+The card above the tabs can pin the time, and the temperature at a place, to the left or right quarter or third of the sign. Stocks can take an area of the same size at the other end, one at a time: the symbol in green, red or yellow over the day's change. Everything else is then shown in the rest of the sign and scrolls past the pinned parts. The time is redrawn each minute, which starts a scrolling message again from its beginning.
 
 Everything except a plain message keeps itself up to date for as long as the web app is running. The bar under the preview says what is running, and its "Stop updating" button freezes the sign on what it shows. Sending a message also stops whatever was running.
 
@@ -99,7 +102,7 @@ Bluetooth LE bridge (Pi / ESP32 / USB adapter near the sign)
 - **Scheduling:** the web app keeps live content fresh and, when a mode has several pages, sends the next one every 15 seconds.
 
 ## Still to come
-- Images and simple animations
+- Simple animations
 - Brightness and on/off control
 
 ## Prior work this builds on

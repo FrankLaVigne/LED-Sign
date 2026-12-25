@@ -148,18 +148,21 @@ def picture_content(
     mode: int = MODE_STATIC,
     speed: int = 0,
     stay_time: int = 0,
+    column: int = 0,
+    row: int = 0,
 ) -> bytes:
     """Build one picture ("graffiti") content block.
 
     ``pixels`` is RGB444 data from :func:`led_sign.render.to_rgb444`.
-    ``width`` and ``height`` are the size of the area it is shown in.
+    ``width`` and ``height`` are the size of the area it is shown in, and
+    ``column`` and ``row`` are where that area starts on the sign.
     """
     inner = (
         bytes([CONTENT_PICTURE])
         + bytes(7)
         + bytes([0])  # layer type
-        + (0).to_bytes(2, "big")  # start column
-        + (0).to_bytes(2, "big")  # start row
+        + column.to_bytes(2, "big")
+        + row.to_bytes(2, "big")
         + width.to_bytes(2, "big")
         + height.to_bytes(2, "big")
         + bytes([mode & 0xFF, speed & 0xFF, stay_time & 0xFF])

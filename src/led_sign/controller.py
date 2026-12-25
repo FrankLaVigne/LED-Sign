@@ -48,12 +48,18 @@ QUOTE_VIEWS = ("screens", "twoline", "scroll")
 DEFAULT_QUOTE_DWELL = 8.0
 DEFAULT_NEWS_DWELL = 20.0  # a headline usually scrolls, so it needs longer than a still page
 
-MODES = ("idle", "message", "clock", "worldclock", "stocks", "weather", "news", "quote", "countdown", "loop")
+STILL_MODES = ("message", "image")  # sent once; nothing to keep up to date
+MODES = ("idle", "message", "image", "clock", "worldclock", "stocks", "weather", "news", "quote", "countdown", "loop")
 MAX_LOOP_ITEMS = 12
 CLOCK_COLUMNS = 3  # places side by side on one world clock page
-WEATHER_VIEWS = ("now", "next24", "outlook", "sun", "tides")
+WEATHER_VIEWS = ("now", "next24", "outlook", "sun", "daylight", "tides")
 MAX_DWELL = 3600.0
 MAX_LABEL_LENGTH = 60
+
+PIN_SIDES = ("left", "right")
+PIN_SIZES = {"quarter": 4, "third": 3}  # the pinned area is the sign's width over this
+PIN_GAP = 2  # dark columns between the pinned area and the rest
+PIN_WEATHER_REFRESH = 900.0
 
 SEND_ERRORS = (ble.SignError, ble.SignNotFound, BleakError, TimeoutError, OSError)
 
@@ -100,6 +106,65 @@ class Page:
         if self.layout:
             changes["layout"] = self.layout
         return replace(style, **changes) if changes else style
+
+
+@dataclass(frozen=True)
+class Pin:
+    """The time, and the temperature at ``place`` if given, held at one end of the sign.
+
+    With ``symbols``, an area of the same size at the other end shows those
+    stocks, one at a time and standing still. Everything else goes in between.
+    """
+
+    side: str = "right"
+    size: str = "quarter"
+    place: sources.Place | None = None
+    unit: str = "F"
+    symbols: tuple[str, ...] = ()
+
+    def width(self, sign_width: int) -> int:
+        """The width of one pinned area."""
+        return sign_width // PIN_SIZES[self.size]
+
+    def taken(self, sign_width: int) -> int:
+        """The width of everything pinned."""
+        return self.width(sign_width) * (2 if self.symbols else 1)
+
+    @property
+    def other_side(self) -> str:
+        return "left" if self.side == "right" else "right"
+
+
+@dataclass(frozen=True)
+class Pinned:
+    """One pinned area: its picture, its side, and whether the picture scrolls in it."""
+
+    image: Image.Image
+    side: str
+    width: int  # of the area; a scrolling picture is wider
+    scroll: bool = False
+
+
+def pin_text(now: datetime, weather: sources.Weather | None = None) -> str:
+    """For example "7:05" over a weather emoji and "45°"."""
+    text = f"{now.hour % 12 or 12}:{now.minute:02d}"
+    if weather is None:
+        return text
+    emoji = sources.describe_weather(weather.code, weather.is_day)[1]
+    return f"{text}\n{emoji}{{{sources.WARM}}}{round(weather.temperature)}\u00b0{{}}"
+
+
+def stock_tile(quote: sources.Quote, width: int, height: int) -> Image.Image:
+    """One stock, standing still: its symbol in colour over the day's change in percent."""
+    tile = Image.new("RGB", (width, height), "black")
+    for text in sources.stock_tile_texts(quote):
+        try:
+            drawn = render.render_text(text, width - PIN_GAP, height, layout="static").image
+        except ValueError:
+            continue
+        tile.paste(drawn, (PIN_GAP // 2, 0))
+        break
+    return tile
 
 
 def as_page(item: str | Page) -> Page:
@@ -161,9 +226,17 @@ def parse_date(value: str) -> date:
 
 
 def build_transfer(
-    rendered: render.Rendered, info: protocol.SignInfo, speed: int, nonce: int = 0
+    rendered: render.Rendered,
+    info: protocol.SignInfo,
+    speed: int,
+    nonce: int = 0,
+    pinned: list[Pinned] | None = None,
 ) -> protocol.Transfer:
     """Build the packets for one picture.
+
+    ``pinned`` is the areas held at the ends of the sign. The sign then shows
+    several areas at once: ``rendered`` in the rest of its width, scrolling or
+    not, and each pinned picture in its own area, scrolling there or not.
 
     ``nonce`` changes bytes the sign does not act on, so that the same
     picture can be sent again: the sign refuses a program whose checksum it
@@ -171,26 +244,44 @@ def build_transfer(
     scrolling one gets a few extra blank columns at its end.
     """
     image = rendered.image
+    pinned = pinned or []
+    width = info.width - sum(area.width for area in pinned)
+    column = sum(area.width for area in pinned if area.side == "left")
     if rendered.scroll:
         extra = nonce % 32
         if extra:
             wider = Image.new("RGB", (image.width + extra, image.height), image.getpixel((0, 0)))
             wider.paste(image, (0, 0))
             image = wider
-        return protocol.picture_transfer(
+        content = protocol.picture_content(
             render.to_rgb444(image),
-            info.width,
+            width,
             info.height,
             mode=protocol.MODE_SCROLL_LEFT,
             speed=speed,
+            column=column,
         )
-    return protocol.picture_transfer(
-        render.to_rgb444(image),
-        info.width,
-        info.height,
-        mode=protocol.MODE_STATIC,
-        speed=nonce % 256,
-    )
+    else:
+        content = protocol.picture_content(
+            render.to_rgb444(image),
+            width,
+            info.height,
+            mode=protocol.MODE_STATIC,
+            speed=nonce % 256,
+            column=column,
+        )
+    stills = [
+        protocol.picture_content(
+            render.to_rgb444(area.image),
+            area.width,
+            info.height,
+            mode=protocol.MODE_SCROLL_LEFT if area.scroll else protocol.MODE_STATIC,
+            speed=speed if area.scroll else nonce % 256,
+            column=0 if area.side == "left" else info.width - area.width,
+        )
+        for area in pinned
+    ]
+    return protocol.program_transfer([content, *stills])
 
 
 class SignController:
@@ -222,17 +313,53 @@ class SignController:
         self.mode = "idle"
         self.detail = ""  # what the mode is showing, e.g. the ticker symbols
         self.text = ""  # the text last sent, with colour markers
+        self.picture: Image.Image | None = None  # the uploaded image on show, if any
         self.pages = 1  # how many pictures the mode is flipping between
         self.style = Style()
         self.scrolling = False
         self.error = ""
         self.sent_at: datetime | None = None
 
+        self.pin: Pin | None = None
+        self._pin_weather: sources.Weather | None = None
+        self._pin_task: asyncio.Task | None = None
+        self._pin_quotes: list[sources.Quote] = []
+        self._pin_turn = 0  # which stock is on show; the next one goes out with each picture
+        self._pin_shown = ""  # the pinned time and temperature in the picture last sent
+        self._pin_live = False  # whether the pinned area is being kept up to date
+        self._last: tuple | None = None  # what _send was last given, to send again
+
     # --- status and preview ---------------------------------------------
 
     @property
-    def size(self) -> tuple[int, int]:
+    def sign_size(self) -> tuple[int, int]:
         return (self.info.width, self.info.height) if self.info else DEFAULT_SIZE
+
+    @property
+    def size(self) -> tuple[int, int]:
+        """The area that messages and pages are drawn in: the sign less any pinned area."""
+        width, height = self.sign_size
+        return (width - self.pin.taken(width), height) if self.pin else (width, height)
+
+    def _pin_text(self, now: datetime | None = None) -> str:
+        return pin_text(now or datetime.now(), self._pin_weather) if self.pin else ""
+
+    def pin_pictures(self, now: datetime | None = None) -> list[Pinned]:
+        """The pinned areas as they would be sent now."""
+        if not self.pin:
+            return []
+        sign_width, height = self.sign_size
+        width = self.pin.width(sign_width)
+        drawn = render.render_text(
+            self._pin_text(now), width - PIN_GAP, height, layout="static"
+        ).image
+        image = Image.new("RGB", (width, height), "black")
+        image.paste(drawn, (PIN_GAP if self.pin.side == "right" else 0, 0))
+        areas = [Pinned(image, self.pin.side, width)]
+        if self._pin_quotes:
+            quote = self._pin_quotes[self._pin_turn % len(self._pin_quotes)]
+            areas.append(Pinned(stock_tile(quote, width, height), self.pin.other_side, width))
+        return areas
 
     def status(self) -> dict:
         return {
@@ -260,6 +387,17 @@ class SignController:
             "scrolling": self.scrolling,
             "error": self.error,
             "sent_at": self.sent_at.isoformat(timespec="seconds") if self.sent_at else None,
+            "pin": (
+                {
+                    "side": self.pin.side,
+                    "size": self.pin.size,
+                    "place": (self.pin.place.label or self.pin.place.name) if self.pin.place else "",
+                    "unit": self.pin.unit,
+                    "symbols": ", ".join(self.pin.symbols),
+                }
+                if self.pin
+                else None
+            ),
         }
 
     def preview(self, text: str, style: Style) -> render.Rendered:
@@ -333,19 +471,35 @@ class SignController:
 
         self._idle_task = asyncio.create_task(later())
 
-    async def _send(self, text: str, style: Style) -> render.Rendered:
-        """Render and send. Raises ValueError for bad text, SEND_ERRORS otherwise."""
+    async def _send(
+        self,
+        text: str,
+        style: Style,
+        draw: Callable[[int, int], render.Rendered] | None = None,
+    ) -> render.Rendered:
+        """Render and send. Raises ValueError for bad text, SEND_ERRORS otherwise.
+
+        ``draw`` makes the picture from the sign's width and height instead of
+        rendering ``text``; an uploaded image uses it.
+        """
         async with self._lock:
             if self._idle_task:
                 self._idle_task.cancel()
             try:
                 sign = await self._connected_sign()
-                rendered = self._render(text, style, sign.info.width, sign.info.height)
+                width, height = self.size
+                shown = self._pin_text()
+                self._pin_turn += 1
+                pinned = self.pin_pictures()
+                if draw:
+                    rendered = draw(width, height)
+                else:
+                    rendered = self._render(text, style, width, height)
                 for attempt in range(SEND_ATTEMPTS):
                     self._nonce = (self._nonce + 1) % 256
                     try:
                         await sign.send(
-                            build_transfer(rendered, sign.info, style.speed, self._nonce)
+                            build_transfer(rendered, sign.info, style.speed, self._nonce, pinned)
                         )
                         break
                     except ble.TransferRefused:
@@ -356,6 +510,9 @@ class SignController:
                 self.error = str(err) or type(err).__name__
                 raise
             self.text, self.style = text, style
+            self._last = (text, style, draw)
+            self._pin_shown, self._pin_live = shown, True
+            self.picture = rendered.image if draw else None
             self.scrolling = rendered.scroll
             self.error = ""
             self.sent_at = datetime.now()
@@ -387,11 +544,124 @@ class SignController:
             self.mode, self.detail, self.pages = "message", "", 1
             return rendered
 
+    async def show_image(
+        self, data: bytes, fit: str = "fit", style: Style = Style()
+    ) -> render.Rendered:
+        """Show an uploaded picture: scaled to fit, to fill, stretched or scrolling."""
+        style = style.checked()
+        source = render.open_image(data)
+        width, height = self.size
+        render.render_image(source, width, height, fit, style.background)  # reject early
+
+        def draw(sign_width: int, sign_height: int) -> render.Rendered:
+            return render.render_image(source, sign_width, sign_height, fit, style.background)
+
+        async with self._mode_lock:
+            await self._stop_mode()
+            rendered = await self._send("", style, draw)
+            self.mode, self.detail, self.pages = "image", fit, 1
+            return rendered
+
+    async def fetch_picture(self, url: str) -> bytes:
+        return await sources.fetch_picture(self._http(), url, render.MAX_IMAGE_BYTES)
+
+    def preview_image(self, data: bytes, fit: str, background: str = "black") -> render.Rendered:
+        width, height = self.size
+        Style(background=background).checked()
+        return render.render_image(render.open_image(data), width, height, fit, background)
+
+    async def set_pin(
+        self,
+        side: str = "right",
+        size: str = "quarter",
+        place: str = "",
+        unit: str = "F",
+        symbols: str | list[str] = "",
+    ) -> None:
+        """Hold the time, and the temperature at ``place`` if given, at one end of the sign.
+
+        With ``symbols``, those stocks are shown in an area of the same size
+        at the other end, one at a time: the next stock goes out with each
+        picture sent, so at least once a minute. Everything else is then drawn in the rest of the sign.
+        What is on show is sent again with the pinned areas, which are redrawn
+        each minute.
+        """
+        if side not in PIN_SIDES:
+            raise ValueError("Pin to the left or the right.")
+        if size not in PIN_SIZES:
+            raise ValueError(f"The pinned size must be one of {', '.join(PIN_SIZES)}.")
+        unit = str(unit or "F").upper()
+        found = weather = None
+        if place and place.strip():
+            found = await sources.find_place(self._http(), place.strip())
+            weather = await sources.fetch_weather(self._http(), found, unit)
+        wanted: list[str] = []
+        quotes: list[sources.Quote] = []
+        if symbols and (not isinstance(symbols, str) or symbols.strip()):
+            wanted = sources.parse_symbols(symbols)
+            quotes = await self._pin_stocks(wanted)
+        async with self._mode_lock:
+            self.pin = Pin(side, size, found, unit, tuple(wanted))
+            self._pin_weather, self._pin_quotes = weather, quotes
+            self.pin_pictures()  # reject what cannot be drawn
+            if self._pin_task is None:
+                self._pin_task = asyncio.create_task(self._keep_pin_fresh())
+            await self._send_again()
+
+    async def _pin_stocks(self, symbols: list[str]) -> list[sources.Quote]:
+        quotes, failed = await sources.fetch_quotes(self._http(), symbols)
+        if not quotes:
+            raise sources.SourceError(f"Could not get a price for {', '.join(failed)}.")
+        return quotes
+
+    async def clear_pin(self) -> None:
+        async with self._mode_lock:
+            if self._pin_task:
+                self._pin_task.cancel()
+                self._pin_task = None
+            had, self.pin, self._pin_weather, self._pin_quotes = self.pin, None, None, []
+            if had:
+                await self._send_again()
+
+    async def _send_again(self) -> None:
+        """Re-send what is on show, if this app put it there and is keeping it up."""
+        if self._last and self._pin_live:
+            await self._send(*self._last)
+
+    async def _keep_pin_fresh(self) -> None:
+        """Background task: redraw the pinned area when its text changes."""
+        clock = asyncio.get_running_loop().time
+        weather_at = clock() + PIN_WEATHER_REFRESH
+        stocks_at = clock() + DEFAULT_STOCK_REFRESH
+        while True:
+            await asyncio.sleep(self._until_next_minute())
+            pin = self.pin
+            if pin is None:
+                continue
+            try:
+                if pin.place and clock() >= weather_at:
+                    weather_at = clock() + PIN_WEATHER_REFRESH
+                    weather = await sources.fetch_weather(self._http(), pin.place, pin.unit)
+                    if self.pin is pin:
+                        self._pin_weather = weather
+                if pin.symbols and clock() >= stocks_at:
+                    stocks_at = clock() + DEFAULT_STOCK_REFRESH
+                    quotes = await self._pin_stocks(list(pin.symbols))
+                    if self.pin is pin:
+                        self._pin_quotes = quotes
+                if not (self._pin_live and self._last and self.pin is pin):
+                    continue
+                if self._pin_text() != self._pin_shown:
+                    await self._send(*self._last)
+            except (ValueError, sources.SourceError, *SEND_ERRORS) as err:
+                LOGGER.warning("pinned area update failed: %s", str(err) or type(err).__name__)
+
     async def stop(self) -> None:
         """Stop updating. The sign keeps showing whatever it has."""
         async with self._mode_lock:
+            self._pin_live = False
             await self._stop_mode()
-            if self.mode != "message":
+            if self.mode not in STILL_MODES:
                 self.mode, self.detail, self.pages = "idle", "", 1
 
     async def _run_mode(
@@ -415,7 +685,7 @@ class SignController:
         dwell = min(MAX_DWELL, max(MIN_DWELL, float(dwell)))
         async with self._mode_lock:
             await self._stop_mode()
-            if self.mode != "message":
+            if self.mode not in STILL_MODES:
                 self.mode, self.detail, self.pages = "idle", "", 1
             pages = [as_page(page) for page in await make_pages()]
             await self._send(pages[0].text, pages[0].styled(style))
@@ -574,8 +844,15 @@ class SignController:
         sun: bool = False,
         tides: bool = False,
         moon: bool = False,
+        hourly: bool = False,
+        hourly_step: int = 1,
+        daylight: bool = False,
     ) -> None:
         """Show the weather for one or more places, one page each.
+
+        ``hourly`` adds each place's next 36 hours, four hours to a page,
+        ``hourly_step`` (1, 2 or 3) hours apart. ``daylight`` adds how many
+        hours and minutes the sun is up today and tomorrow.
 
         Each of these adds a page per place: ``forecast`` its next 24 hours,
         ``outlook`` its next three days, ``sun`` its sunrise and sunset, and
@@ -585,6 +862,10 @@ class SignController:
         """
         if unit.upper() not in ("F", "C"):
             raise ValueError("The temperature unit must be F or C.")
+        if isinstance(hourly_step, str) and hourly_step.strip().isdigit():
+            hourly_step = int(hourly_step)
+        if hourly_step not in sources.HOURLY_STEPS:
+            raise ValueError("The hourly forecast can be 1, 2 or 3 hours apart.")
         refresh = max(MIN_REFRESH, float(refresh))
         wanted = sources.parse_places(locations)
         places = [await sources.find_place(self._http(), place) for place in wanted]
@@ -605,14 +886,23 @@ class SignController:
                             await sources.fetch_weather(self._http(), place, unit)
                         )
                     )
-                    if forecast or outlook:
+                    if forecast or outlook or hourly:
                         ahead = await sources.fetch_forecast(self._http(), place, unit)
                         if forecast:
                             pages.append(sources.next_day_text(ahead))
+                        if hourly:
+                            pages.extend(
+                                Page(text, layout="auto")
+                                for text in sources.hourly_texts(ahead, hourly_step)
+                            )
                         if outlook:
                             pages.append(Page(sources.outlook_text(ahead), layout="auto"))
-                    if sun:
-                        pages.append(sources.sun_text(await sources.fetch_sun(self._http(), place)))
+                    if sun or daylight:
+                        sunlight = await sources.fetch_sun(self._http(), place)
+                        if sun:
+                            pages.append(sources.sun_text(sunlight))
+                        if daylight:
+                            pages.append(sources.daylight_text(sunlight))
                     if tides:
                         pages.append(await self._tide_page(place, stations[number]))
                 if moon:
@@ -630,8 +920,10 @@ class SignController:
             name
             for name, on in (
                 ("next 24 hours", forecast),
+                ("hourly", hourly),
                 ("3-day outlook", outlook),
                 ("sun", sun),
+                ("daylight", daylight),
                 ("tides", tides),
                 ("moon", moon),
             )
@@ -895,6 +1187,8 @@ class SignController:
             async def weather() -> str:
                 if view == "sun":
                     return sources.sun_text(await sources.fetch_sun(self._http(), place))
+                if view == "daylight":
+                    return sources.daylight_text(await sources.fetch_sun(self._http(), place))
                 if view == "tides":
                     return await self._tide_page(place, station)
                 if view == "now":
@@ -956,6 +1250,8 @@ class SignController:
     async def close(self) -> None:
         async with self._mode_lock:
             await self._stop_mode()
+        if self._pin_task:
+            self._pin_task.cancel()
         if self._idle_task:
             self._idle_task.cancel()
         async with self._lock:

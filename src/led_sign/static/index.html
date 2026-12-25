@@ -111,8 +111,31 @@
     </div>
     <div class="note error" id="statusError" style="margin-top:8px"></div>
   </section>
+  <section class="card" id="pinCard" style="margin:0 0 14px">
+    <label class="row" style="gap:8px;margin:0"><input type="checkbox" id="pinOn" style="width:auto"> <span style="font-weight:600">Pin the time and temperature to one end</span></label>
+    <div id="pinOptions" hidden>
+      <div class="row" style="margin-top:10px">
+        <div class="seg" id="pinSide">
+          <button data-side="left" aria-pressed="false">Left</button>
+          <button data-side="right" aria-pressed="true">Right</button>
+        </div>
+        <div class="seg" id="pinSize">
+          <button data-size="quarter" aria-pressed="true">A quarter</button>
+          <button data-size="third" aria-pressed="false">A third</button>
+        </div>
+        <input id="pinPlace" placeholder="Town or ZIP for the temperature" aria-label="Place for the pinned temperature" style="flex:1;min-width:160px">
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input id="pinSymbols" placeholder="Stocks at the other end (optional): AAPL, MSFT" aria-label="Stocks for the other end" style="flex:1;min-width:160px">
+        <button id="pinApply">Apply</button>
+      </div>
+      <div class="hint">Everything else is shown in the rest of the sign, and scrolls past the pinned part. Leave the place empty to pin only the time. Stocks get an area of the same size at the other end and stand still there, one at a time: the symbol in green when up, red when down or yellow when unchanged, over the day's change. The next stock is shown each time the sign is sent a picture, which is at least once a minute. The time is redrawn each minute, which starts a scrolling message again from its beginning.</div>
+    </div>
+    <div class="note" id="pinNote"></div>
+  </section>
   <div class="tabs" role="tablist">
     <button role="tab" data-tab="message" aria-selected="true">Message<span class="live"></span></button>
+    <button role="tab" data-tab="image" aria-selected="false">Image<span class="live"></span></button>
     <button role="tab" data-tab="clock" aria-selected="false">Clock<span class="live"></span></button>
     <button role="tab" data-tab="stocks" aria-selected="false">Stocks<span class="live"></span></button>
     <button role="tab" data-tab="weather" aria-selected="false">Weather<span class="live"></span></button>
@@ -170,6 +193,27 @@
     <div class="row" id="recent"></div>
   </section>
 
+  <section class="card" id="tab-image" hidden>
+    <label for="imageFile">Picture from this device</label>
+    <input type="file" id="imageFile" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" style="color:var(--text);font:inherit">
+    <label for="imageUrl">Or the web address of a picture</label>
+    <input type="text" id="imageUrl" inputmode="url" placeholder="https://example.com/banner.jpg" spellcheck="false">
+    <div class="hint">PNG, JPEG, GIF (its first frame), WebP or BMP. The sign is only 144 by 24 lights, so wide pictures with simple shapes and strong colours come out best; a photo keeps little detail. A chosen file is used ahead of an address.</div>
+    <div class="label">How it fits</div>
+    <div class="seg" id="imageFit">
+      <button data-fit="fit" aria-pressed="true">Show all of it</button>
+      <button data-fit="fill" aria-pressed="false">Fill the sign</button>
+      <button data-fit="stretch" aria-pressed="false">Stretch</button>
+      <button data-fit="scroll" aria-pressed="false">Scroll</button>
+    </div>
+    <div class="hint">Show all of it leaves bars at the sides. Fill the sign crops the top and bottom, or the sides. Stretch squeezes the picture to the sign's shape. Scroll makes it as tall as the sign and moves it past if it is wider.</div>
+    <div class="actions">
+      <button class="primary" id="sendImage">Send the picture</button>
+      <button class="ghost" id="clearImage">Clear</button>
+      <span class="note" id="imageNote"></span>
+    </div>
+  </section>
+
   <section class="card" id="tab-clock" hidden>
     <p class="note" style="margin-top:0">Shows the time on the top line and the date below, and updates every minute while this app is running.</p>
     <div class="actions">
@@ -218,8 +262,15 @@
     <label for="weatherSeconds">Seconds per page, when there is more than one</label>
     <input type="text" id="weatherSeconds" inputmode="numeric" value="15" style="max-width:120px">
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:14px"><input type="checkbox" id="withForecast" style="width:17px;height:17px;accent-color:var(--accent)"> Add the next 24 hours</label>
+    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px;flex-wrap:wrap"><input type="checkbox" id="withHourly" style="width:17px;height:17px;accent-color:var(--accent)"> Add the next 36 hours, hour by hour
+      <select id="hourlyStep" aria-label="Hours between columns" style="width:auto;padding:5px 9px">
+        <option value="1">every hour (9 pages)</option>
+        <option value="2">every 2 hours (5 pages)</option>
+        <option value="3">every 3 hours (3 pages)</option>
+      </select></label>
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withOutlook" style="width:17px;height:17px;accent-color:var(--accent)"> Add a 3-day outlook</label>
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withSun" style="width:17px;height:17px;accent-color:var(--accent)"> Add sunrise and sunset</label>
+    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withDaylight" style="width:17px;height:17px;accent-color:var(--accent)"> Add hours of daylight, today and tomorrow</label>
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withTides" style="width:17px;height:17px;accent-color:var(--accent)"> Add high and low tide (United States coasts, from NOAA)</label>
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withMoon" style="width:17px;height:17px;accent-color:var(--accent)"> Add the phase of the moon</label>
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withClock" style="width:17px;height:17px;accent-color:var(--accent)"> Take turns with the time and date</label>
@@ -310,6 +361,7 @@
         <option value="weather:next24">Weather: next 24 hours</option>
         <option value="weather:outlook">Weather: 3-day outlook</option>
         <option value="weather:sun">Sunrise and sunset</option>
+        <option value="weather:daylight">Hours of daylight</option>
         <option value="weather:tides">High and low tide</option>
         <option value="moon">Phase of the moon</option>
         <option value="countdown">Countdown</option>
@@ -361,7 +413,7 @@ const SAMPLE_QUOTE = "\"We are made of star stuff, and the cosmos is within us.\
 const SAMPLE_QUOTE_SCREEN = "\"We are made of star\\nstuff, and the cosmos";
 const SAMPLE_WEATHER = "{icon:☀️}Baltimore 72°F\nClear {#ff8800}H75°{} {#55aaff}L58°{}";
 
-const state = { tab: "message", color: "#ffffff", layout: "auto", unit: "F", clockView: "columns", newsView: "pages", quoteView: "screens", status: null };
+const state = { tab: "message", color: "#ffffff", layout: "auto", unit: "F", clockView: "columns", newsView: "pages", quoteView: "screens", imageFit: "fit", imageData: "", status: null };
 
 // ---- LED preview -----------------------------------------------------
 const canvas = $("led");
@@ -378,20 +430,40 @@ function drawFrame(now) {
   }
   ctx.fillStyle = "#000"; ctx.fillRect(0, 0, canvas.width, canvas.height);
   let offset = 0;
+  // A pinned area takes one end of the sign; the picture has the rest.
+  const pins = frame && frame.pins ? frame.pins : [];
+  const area = w - pins.reduce((sum, p) => sum + p.width, 0);
+  const areaStart = pins.filter((p) => p.side === "left").reduce((sum, p) => sum + p.width, 0);
   if (frame && frame.scroll) {
     const pxPerSecond = 12 + (frame.speed / 255) * 110;
-    const travel = frame.width + w;
-    offset = Math.floor(((now - scrollStart) / 1000 * pxPerSecond) % travel) - w;
+    const travel = frame.width + area;
+    offset = Math.floor(((now - scrollStart) / 1000 * pxPerSecond) % travel) - area;
   }
   const r = cell * 0.42;
   for (let x = 0; x < w; x++) {
-    const sx = frame ? x + offset : -1;
+    const inArea = x >= areaStart && x < areaStart + area;
+    const sx = frame && inArea ? x - areaStart + offset : -1;
     for (let y = 0; y < h; y++) {
       let color = "#15171b";
-      if (frame && sx >= 0 && sx < frame.width && y < frame.height) {
+      if (frame && inArea && sx >= 0 && sx < frame.width && y < frame.height) {
         const i = (y * frame.width + sx) * 4;
         const p = frame.pixels;
         if (p[i] + p[i + 1] + p[i + 2] > 24) color = `rgb(${p[i]},${p[i + 1]},${p[i + 2]})`;
+      } else if (!inArea && y < frame.height) {
+        const pin = pins.find((p) => p.side === (x < areaStart ? "left" : "right"));
+        if (pin) {
+          // A pinned area may scroll its own picture (the stocks).
+          let px = x < areaStart ? x : x - (w - pin.width);
+          if (pin.scroll) {
+            const speed = 12 + (frame.speed / 255) * 110;
+            px += Math.floor(((now - scrollStart) / 1000 * speed) % (pin.imageWidth + pin.width)) - pin.width;
+          }
+          if (px >= 0 && px < pin.imageWidth) {
+            const i = (y * pin.imageWidth + px) * 4;
+            const p = pin.pixels;
+            if (p[i] + p[i + 1] + p[i + 2] > 24) color = `rgb(${p[i]},${p[i + 1]},${p[i + 2]})`;
+          }
+        }
       }
       ctx.fillStyle = color;
       ctx.beginPath();
@@ -399,7 +471,7 @@ function drawFrame(now) {
       ctx.fill();
     }
   }
-  animation = frame && frame.scroll ? requestAnimationFrame(drawFrame) : 0;
+  animation = frame && (frame.scroll || pins.some((p) => p.scroll)) ? requestAnimationFrame(drawFrame) : 0;
 }
 
 function showFrame(next) {
@@ -450,34 +522,62 @@ function previewRequest() {
   return { label: live ? "On the sign now" : "Example", params: { ...plain, text: live ? s.text : SAMPLE_WEATHER } };
 }
 
+function imageBody() {
+  const url = $("imageUrl").value.trim();
+  if (state.imageData) return { image: state.imageData, fit: state.imageFit };
+  return url ? { url, fit: state.imageFit } : null;
+}
+
 async function updatePreview() {
   const seq = ++previewSeq;
-  const { label, params } = previewRequest();
+  let { label, params } = previewRequest();
+  let request = null;
+  if (state.tab === "image") {
+    const body = imageBody();
+    const live = state.status && state.status.mode === "image";
+    params = { speed: Number($("speed").value) };
+    if (body) {
+      label = "Preview";
+      request = () => fetch("/api/image/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    } else if (live) {
+      label = "On the sign now";
+      request = () => fetch("/api/image/current");
+    } else {
+      $("capLeft").textContent = "Choose a picture"; $("capRight").textContent = ""; showFrame(null); return;
+    }
+  }
   $("capLeft").textContent = label;
-  if (!String(params.text ?? "x").trim() && !params.clock && !params.countdown) {
+  if (!request && !String(params.text ?? "x").trim() && !params.clock && !params.countdown) {
     $("capRight").textContent = ""; showFrame(null); return;
   }
   try {
-    const res = await fetch("/api/preview?" + new URLSearchParams(params));
+    const res = await (request ? request() : fetch("/api/preview?" + new URLSearchParams(params)));
     const data = await res.json();
     if (seq !== previewSeq) return;
     if (!res.ok) { $("capRight").textContent = data.error || "Cannot preview"; showFrame(null); return; }
-    const img = new Image();
-    img.onload = () => {
-      if (seq !== previewSeq) return;
-      const off = document.createElement("canvas");
-      off.width = data.width; off.height = data.height;
-      const octx = off.getContext("2d");
-      octx.drawImage(img, 0, 0);
-      showFrame({
-        pixels: octx.getImageData(0, 0, data.width, data.height).data,
-        width: data.width, height: data.height,
-        signWidth: data.sign_width, signHeight: data.sign_height,
-        scroll: data.scroll, speed: Number(params.speed),
-      });
-      $("capRight").textContent = data.scroll ? "Scrolls left" : "Stays still";
-    };
-    img.src = data.image;
+    const pixelsOf = (src, width, height) => new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const off = document.createElement("canvas");
+        off.width = width; off.height = height;
+        const octx = off.getContext("2d");
+        octx.drawImage(img, 0, 0);
+        resolve(octx.getImageData(0, 0, width, height).data);
+      };
+      img.onerror = reject;
+      img.src = src;
+    });
+    const pixels = await pixelsOf(data.image, data.width, data.height);
+    const pins = [];
+    for (const pin of data.pins || []) pins.push({ side: pin.side, width: pin.width, imageWidth: pin.image_width, scroll: pin.scroll, pixels: await pixelsOf(pin.image, pin.image_width, data.sign_height) });
+    if (seq !== previewSeq) return;
+    showFrame({
+      pixels, pins,
+      width: data.width, height: data.height,
+      signWidth: data.sign_width, signHeight: data.sign_height,
+      scroll: data.scroll, speed: Number(params.speed),
+    });
+    $("capRight").textContent = data.scroll ? "Scrolls left" : "Stays still";
   } catch (err) {
     if (seq === previewSeq) $("capRight").textContent = "Cannot reach the app";
   }
@@ -506,11 +606,12 @@ async function run(button, note, work, done) {
   }
 }
 
-const MODE_NAMES = { idle: "Not updating", message: "Showing a message", clock: "Showing the clock", worldclock: "Showing the world clock", loop: "Running a loop", stocks: "Showing the stock ticker", weather: "Showing the weather", news: "Showing the news", quote: "Showing the quote of the day", countdown: "Showing a countdown" };
+const MODE_NAMES = { idle: "Not updating", message: "Showing a message", image: "Showing a picture", clock: "Showing the clock", worldclock: "Showing the world clock", loop: "Running a loop", stocks: "Showing the stock ticker", weather: "Showing the weather", news: "Showing the news", quote: "Showing the quote of the day", countdown: "Showing a countdown" };
 
 function applyStatus(s) {
   const changed = !state.status || state.status.text !== s.text || state.status.mode !== s.mode
     || Boolean(state.status.sign) !== Boolean(s.sign);
+  const pinChanged = JSON.stringify(state.status ? state.status.pin : undefined) !== JSON.stringify(s.pin);
   state.status = s;
   $("dot").className = "dot " + (s.sign ? "found" : s.error ? "missing" : "");
   $("signName").textContent = s.sign ? `${s.sign.name} · ${s.sign.width}×${s.sign.height}` : (s.error ? "Sign not found" : "Looking for the sign…");
@@ -519,9 +620,51 @@ function applyStatus(s) {
   $("nowDetail").textContent = [s.detail, s.pages > 1 && `${s.pages} pages in turn`, sent && `last sent ${sent}`].filter(Boolean).join(" · ");
   $("statusError").textContent = s.error || "";
   $("stop").hidden = !["clock", "worldclock", "stocks", "weather", "news", "quote", "countdown", "loop"].includes(s.mode);
-  document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("running", b.dataset.tab === (s.mode === "worldclock" ? "clock" : s.mode) && s.mode !== "message"));
-  if (changed && state.tab !== "message") schedulePreview();
+  document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("running", b.dataset.tab === (s.mode === "worldclock" ? "clock" : s.mode) && s.mode !== "message" && s.mode !== "image"));
+  if (pinChanged) { showPin(s.pin); schedulePreview(); }
+  else if (changed && state.tab !== "message") schedulePreview();
 }
+
+// ---- pinned time and temperature ---------------------------------------
+const pinState = { side: "right", size: "quarter" };
+function pressPin(id, attr, value) {
+  $(id).querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset[attr] === value)));
+}
+function showPin(pin) {
+  // Follow the app: another page or an agent may have changed the pin.
+  $("pinOn").checked = Boolean(pin);
+  $("pinOptions").hidden = !pin;
+  if (!pin) return;
+  pinState.side = pin.side; pinState.size = pin.size;
+  pressPin("pinSide", "side", pin.side); pressPin("pinSize", "size", pin.size);
+  if (document.activeElement !== $("pinPlace")) $("pinPlace").value = pin.place;
+  if (document.activeElement !== $("pinSymbols")) $("pinSymbols").value = pin.symbols;
+}
+async function applyPin() {
+  const on = $("pinOn").checked;
+  $("pinOptions").hidden = !on;
+  $("pinNote").className = "note"; $("pinNote").textContent = on ? "Pinning…" : "";
+  try {
+    const place = $("pinPlace").value.trim(), symbols = $("pinSymbols").value.trim();
+    await post("/api/pin", { enabled: on, side: pinState.side, size: pinState.size, place, unit: state.unit, symbols });
+    try { localStorage.setItem("pinPlace", place); localStorage.setItem("pinSymbols", symbols); } catch { /* ignore */ }
+    $("pinNote").textContent = "";
+  } catch (err) {
+    $("pinNote").className = "note error"; $("pinNote").textContent = err.message;
+  }
+}
+$("pinOn").onchange = applyPin;
+$("pinApply").onclick = applyPin;
+$("pinPlace").onkeydown = $("pinSymbols").onkeydown = (event) => { if (event.key === "Enter") applyPin(); };
+[["pinSide", "side"], ["pinSize", "size"]].forEach(([id, attr]) => {
+  $(id).querySelectorAll("button").forEach((b) => {
+    b.onclick = () => { pinState[attr] = b.dataset[attr]; pressPin(id, attr, pinState[attr]); applyPin(); };
+  });
+});
+try {
+  $("pinPlace").value = localStorage.getItem("pinPlace") || localStorage.getItem("location") || "";
+  $("pinSymbols").value = localStorage.getItem("pinSymbols") || "";
+} catch { /* ignore */ }
 
 async function pollStatus() {
   try {
@@ -677,6 +820,29 @@ bindSegment("layout", "layout", "layout");
 bindSegment("unit", "unit", "unit");
 bindSegment("clockView", "clockView", "view");
 bindSegment("newsView", "newsView", "view");
+bindSegment("imageFit", "imageFit", "fit");
+$("imageFile").onchange = () => {
+  const file = $("imageFile").files[0];
+  state.imageData = "";
+  $("imageNote").className = "note"; $("imageNote").textContent = "";
+  if (!file) { schedulePreview(); return; }
+  if (file.size > 8000000) { $("imageNote").className = "note error"; $("imageNote").textContent = "That file is over 8 MB. Choose a smaller one."; $("imageFile").value = ""; schedulePreview(); return; }
+  const reader = new FileReader();
+  reader.onload = () => { state.imageData = String(reader.result); schedulePreview(); };
+  reader.onerror = () => { $("imageNote").className = "note error"; $("imageNote").textContent = "That file could not be read."; };
+  reader.readAsDataURL(file);
+};
+$("imageUrl").oninput = schedulePreview;
+$("clearImage").onclick = () => { state.imageData = ""; $("imageFile").value = ""; $("imageUrl").value = ""; $("imageNote").textContent = ""; schedulePreview(); };
+$("sendImage").onclick = () => {
+  const body = imageBody();
+  if (!body) { $("imageNote").className = "note error"; $("imageNote").textContent = "Choose a picture first."; return; }
+  run($("sendImage"), $("imageNote"), async () => {
+    await post("/api/image", { ...body, speed: Number($("speed").value) });
+    try { localStorage.setItem("imageUrl", $("imageUrl").value); } catch { /* ignore */ }
+  }, "Sent.");
+};
+try { $("imageUrl").value = localStorage.getItem("imageUrl") || ""; } catch { /* ignore */ }
 bindSegment("quoteView", "quoteView", "view");
 $("newsView").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
   // A still screen is read much faster than a headline scrolls past.
@@ -722,7 +888,7 @@ const STARTERS = {
   clock: () => post("/api/clock", {}),
   worldclock: () => post("/api/worldclock", { places: $("cities").value, columns: state.clockView === "columns", seconds: $("clockSeconds").value }),
   stocks: () => post("/api/stocks", { symbols: $("symbols").value, refresh_minutes: Number($("stockRefresh").value) }),
-  weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked, forecast: $("withForecast").checked, outlook: $("withOutlook").checked, sun: $("withSun").checked, tides: $("withTides").checked, moon: $("withMoon").checked, seconds: $("weatherSeconds").value }),
+  weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked, forecast: $("withForecast").checked, hourly: $("withHourly").checked, hourly_step: Number($("hourlyStep").value), outlook: $("withOutlook").checked, sun: $("withSun").checked, daylight: $("withDaylight").checked, tides: $("withTides").checked, moon: $("withMoon").checked, seconds: $("weatherSeconds").value }),
   news: () => post("/api/news", { feeds: $("feeds").value, count: $("newsCount").value, only: $("newsOnly").value, skip: $("newsSkip").value, ticker: state.newsView === "ticker", two_lines: state.newsView === "twoline", screens: state.newsView === "screens", show_source: $("newsSource").checked, seconds: $("newsSeconds").value, refresh_minutes: Number($("newsRefresh").value) }),
   quote: () => post("/api/quote", { view: state.quoteView, seconds: $("quoteSeconds").value }),
   loop: () => post("/api/loop", { items: loopItems, seconds: $("loopSeconds").value }),
@@ -738,7 +904,8 @@ document.querySelectorAll("[data-start]").forEach((button) => {
     try {
       localStorage.setItem("symbols", $("symbols").value); localStorage.setItem("location", $("location").value);
       localStorage.setItem("cities", $("cities").value); localStorage.setItem("withClock", $("withClock").checked ? "1" : "");
-      ["withForecast", "withOutlook", "withSun", "withTides", "withMoon"].forEach((id) => localStorage.setItem(id, $(id).checked ? "1" : ""));
+      ["withForecast", "withHourly", "withOutlook", "withSun", "withDaylight", "withTides", "withMoon"].forEach((id) => localStorage.setItem(id, $(id).checked ? "1" : ""));
+      localStorage.setItem("hourlyStep", $("hourlyStep").value);
       localStorage.setItem("countDate", $("countDate").value); localStorage.setItem("countLabel", $("countLabel").value);
       ["feeds", "newsOnly", "newsSkip", "newsCount", "newsSeconds"].forEach((id) => localStorage.setItem(id, $(id).value));
     } catch { /* ignore */ }
@@ -760,7 +927,7 @@ const LOOP_FIELDS = {
 };
 const LOOP_NAMES = { moon: "Moon phase", message: "Message", clock: "Time and date", weather: "Weather", countdown: "Countdown", stocks: "Stock ticker", news: "News", quote: "Quote of the day", worldclock: "World clock" };
 const LOOP_EMOJI_FIELD = { message: "text", countdown: "label" };
-const WEATHER_VIEW_NAMES = { next24: "Next 24 hours", outlook: "3-day outlook", sun: "Sunrise, sunset", tides: "Tides" };
+const WEATHER_VIEW_NAMES = { next24: "Next 24 hours", outlook: "3-day outlook", sun: "Sunrise, sunset", daylight: "Daylight", tides: "Tides" };
 const loopName = (item) => (item.type === "weather" && WEATHER_VIEW_NAMES[item.view]) || LOOP_NAMES[item.type];
 let loopItems = [];
 try { loopItems = JSON.parse(localStorage.getItem("loopItems") || "[]").filter((item) => LOOP_FIELDS[item.type]); } catch { loopItems = []; }
@@ -834,7 +1001,7 @@ document.querySelectorAll(".tabs button").forEach((button) => {
   button.onclick = () => {
     state.tab = button.dataset.tab;
     document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
-    ["message", "clock", "stocks", "weather", "news", "quote", "countdown", "loop"].forEach((name) => { $("tab-" + name).hidden = name !== state.tab; });
+    ["message", "image", "clock", "stocks", "weather", "news", "quote", "countdown", "loop"].forEach((name) => { $("tab-" + name).hidden = name !== state.tab; });
     schedulePreview();
   };
 });
@@ -845,7 +1012,8 @@ try {
   $("countDate").value = localStorage.getItem("countDate") || "";
   $("cities").value = localStorage.getItem("cities") || "DC\nUTC; London; Frankfurt am Main\nSan Francisco; Tokyo; Tel Aviv";
   $("withClock").checked = Boolean(localStorage.getItem("withClock"));
-  ["withForecast", "withOutlook", "withSun", "withTides", "withMoon"].forEach((id) => { $(id).checked = Boolean(localStorage.getItem(id)); });
+  ["withForecast", "withHourly", "withOutlook", "withSun", "withDaylight", "withTides", "withMoon"].forEach((id) => { $(id).checked = Boolean(localStorage.getItem(id)); });
+  $("hourlyStep").value = localStorage.getItem("hourlyStep") || "1";
   $("countLabel").value = localStorage.getItem("countLabel") || "";
   $("feeds").value = localStorage.getItem("feeds") || "BBC, NPR";
   $("newsOnly").value = localStorage.getItem("newsOnly") || "";

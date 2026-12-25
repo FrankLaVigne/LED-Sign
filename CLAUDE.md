@@ -23,7 +23,7 @@ Anything that talks to the sign needs it powered on, in range, and not connected
 
 ## Project state
 
-The sign is a sasecgo P5-001 (32" × 6", P5 full-colour RGB), which is a **CoolLEDUX** device, 144×24 pixels, firmware 50. A web app, a command line and an MCP server show messages, emoji, a clock, a world clock, a stock ticker, weather, news headlines and a countdown. `NOTES.md` is the research log; `README.md` is the public overview.
+The sign is a sasecgo P5-001 (32" × 6", P5 full-colour RGB), which is a **CoolLEDUX** device, 144×24 pixels, firmware 50. A web app, a command line and an MCP server show messages, pictures, emoji, a clock, a world clock, a stock ticker, weather, news headlines, a quote of the day and a countdown. The time and temperature can be pinned to one end of the sign, with stocks at the other, while everything else uses the middle. `NOTES.md` is the research log; `README.md` is the public overview.
 
 ## Architecture
 
@@ -34,7 +34,7 @@ Everything is in `src/led_sign`. The layers, bottom up:
 - `render.py`: text → a PIL image sized for the sign, and image → RGB444 bytes. It picks the layout (one line, two lines, or a wide picture to scroll), draws emoji from the system colour-emoji font (shaped with HarfBuzz so flags, skin tones and joined emoji come out as one picture), and understands the text markup below. No Bluetooth.
 - `emoji.py` and `emoji_data.json`: the Unicode emoji list for the web page's picker, filtered to what the system emoji font can draw. Rebuild the JSON with `tools/build_emoji_data.py` when Unicode adds emoji.
 - `sources.py`: fetches stock quotes (Yahoo), weather, sunrise and places (Open-Meteo) and tides (NOAA, United States only), reads RSS and Atom feeds for headlines, works out the moon's phase, and turns them into marked-up text.
-- `controller.py`: `SignController` owns the Bluetooth connection and the current mode. Every front end goes through it. A live mode is a function that returns a list of pages (`Page`, which can override colour, layout and seconds); the controller re-sends when the text changes and, with several pages, sends the next one when the current page's time is up. Mode changes hold `_mode_lock` from stopping the old mode to starting the new task, so overlapping requests cannot leave a task running that nothing can stop. It disconnects after 25 idle seconds so the phone app can get in.
+- `controller.py`: `SignController` owns the Bluetooth connection and the current mode. Every front end goes through it. A live mode is a function that returns a list of pages (`Page`, which can override colour, layout and seconds); the controller re-sends when the text changes and, with several pages, sends the next one when the current page's time is up. Mode changes hold `_mode_lock` from stopping the old mode to starting the new task, so overlapping requests cannot leave a task running that nothing can stop. It disconnects after 25 idle seconds so the phone app can get in. A `Pin` (set with `set_pin`) takes one or both ends of the sign: `size` then gives the area left for content, `_send` adds the pinned areas to every transfer, and a background task re-sends the current picture when the pinned minute changes.
 - Front ends: `cli.py` (uses a controller directly), `web.py` (aiohttp, serves `static/index.html` and a JSON API under `/api/`), and `mcp_server.py` (a thin HTTP client of the web app, because the web app holds the one connection).
 
 The sign is sent pictures, never text commands: text is always rendered on the host first.
@@ -57,7 +57,7 @@ To add a kind of live content: write the fetcher and text builder in `sources.py
 - The sign accepts **one connection at a time**. The CoolLED1248 phone app must be closed before anything else can connect.
 - Commands differ by device family (CoolLEDX, CoolLEDM, CoolLEDU, CoolLEDUX, CoolLEDUD). This sign is CoolLEDUX, and that is the only family the code supports. UX uses a compressed "program" format with its own CRC-32 variant (not zlib's); the details are in `protocol.py` and in the "First contact" section of `NOTES.md`.
 - The sign refuses a program it has been sent before (start reply `02 01`). `controller.build_transfer` makes each transfer unique with a counter; keep that when changing how transfers are built.
-- A program with several content blocks is accepted but does not alternate between them, so pages are sent one at a time.
+- A program with several content blocks shows them all at once, each in its own area (start column and width), and each area can scroll or stand still on its own. It does not alternate between them, so pages are sent one at a time. The pinned time, temperature and stocks use this.
 - What the sign displays can only be checked by looking at it. An acknowledged transfer proves the sign accepted the data, not that it looks right.
 
 ## Prior work to build on rather than re-derive
