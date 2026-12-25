@@ -278,6 +278,9 @@ async def weather(request: web.Request) -> web.Response:
         hourly=bool(data.get("hourly")),
         daylight=bool(data.get("daylight")),
         hourly_step=data.get("hourly_step") or 1,
+        hourly_hours=data.get("hourly_hours") or sources.HOURLY_HOURS,
+        alerts=bool(data.get("alerts")),
+        current=bool(data.get("current", True)),
     )
     return web.json_response(controller.status())
 

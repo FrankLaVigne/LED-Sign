@@ -24,6 +24,21 @@ TIMEOUT = aiohttp.ClientTimeout(total=15)
 QUOTE_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range=1d"
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+ZIP_URL = "https://api.zippopotam.us/us"
+ALERTS_URL = "https://api.weather.gov/alerts/active"  # United States only
+US_STATES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California",
+    "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware", "FL": "Florida", "GA": "Georgia",
+    "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa",
+    "KS": "Kansas", "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland",
+    "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi",
+    "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada", "NH": "New Hampshire",
+    "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York", "NC": "North Carolina",
+    "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania",
+    "RI": "Rhode Island", "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee",
+    "TX": "Texas", "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington",
+    "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming", "DC": "District of Columbia",
+}
 
 MAX_SYMBOLS = 20
 _SYMBOL = re.compile(r"^[A-Z0-9.\-^=]{1,12}$")
@@ -613,7 +628,12 @@ async def find_place(session: aiohttp.ClientSession, query: str) -> Place:
         raise ValueError("Give a place name or postal code.")
     alias = PLACE_ALIASES.get(typed.lower())
     query = alias or typed
+    if re.fullmatch(r"\d{5}", query):
+        found = await _find_zip(session, query)
+        if found:
+            return found
     name, _, region = (part.strip() for part in query.partition(","))
+    region = US_STATES.get(region.upper(), region)
     try:
         data = await _get_json(
             session, GEOCODE_URL, name=name, count=10, language="en", format="json"
@@ -634,7 +654,8 @@ async def find_place(session: aiohttp.ClientSession, query: str) -> Place:
             )
             or wanted in str(item.get("admin1", "")).lower()
         ]
-        results = narrowed or results
+        # A region that matches nothing is a miss, not "any place of that name".
+        results = narrowed
     if not results:
         raise SourceError(f"Could not find a place called '{query}'.")
     best = results[0]
@@ -645,6 +666,21 @@ async def find_place(session: aiohttp.ClientSession, query: str) -> Place:
         timezone=str(best.get("timezone") or ""),
         label=typed if alias else "",
     )
+
+
+async def _find_zip(session: aiohttp.ClientSession, code: str) -> Place | None:
+    """Look up a United States ZIP code, which the place search often lacks."""
+    try:
+        data = await _get_json(session, f"{ZIP_URL}/{code}")
+        spot = data["places"][0]
+        return Place(
+            name=str(spot["place name"]),
+            latitude=float(spot["latitude"]),
+            longitude=float(spot["longitude"]),
+            timezone="",
+        )
+    except (SourceError, KeyError, IndexError, TypeError, ValueError):
+        return None
 
 
 async def fetch_weather(
@@ -716,6 +752,7 @@ OUTLOOK_DAYS = 3
 SUMMARY_HOURS = 24
 HOURLY_HOURS = 36
 HOURLY_STEPS = (1, 2, 3)
+HOURLY_SPANS = (12, 24, 36)
 HOURS_PER_PAGE = 4
 # From this chance up, the 24-hour page names the chance instead of the sky.
 WET_CHANCE_SHOWN = 20
@@ -827,23 +864,84 @@ def _hour_label(moment: datetime) -> str:
     return f"{moment.hour % 12 or 12}{'AM' if moment.hour < 12 else 'PM'}"
 
 
-def hourly_texts(forecast: Forecast, step: int = 1) -> list[str]:
-    """The coming hours, four to a page: the hour, then an icon and the temperature.
+def hourly_texts(
+    forecast: Forecast, step: int = 1, hours: int = HOURLY_HOURS, per_page: int = HOURS_PER_PAGE
+) -> list[str]:
+    """The coming hours, a few to a page: the hour, then an icon and the temperature.
 
-    ``step`` is how many hours apart the columns are.
+    ``step`` is how many hours apart the columns are, ``hours`` how far ahead
+    to go and ``per_page`` how many columns share a page.
     """
     if step not in HOURLY_STEPS:
         raise ValueError(f"The hours can be {', '.join(map(str, HOURLY_STEPS))} apart.")
+    if hours not in HOURLY_SPANS:
+        raise ValueError(f"The hourly forecast can cover {', '.join(map(str, HOURLY_SPANS))} hours.")
     columns = []
-    for hour in forecast.hours[::step]:
+    for hour in forecast.hours[:hours:step]:
         emoji = describe_weather(hour.code, hour.is_day)[1]
         columns.append(
             f"{_hour_label(hour.time)}\n{emoji}{{{WARM}}}{round(hour.temperature)}\u00b0{{}}"
         )
     return [
-        "{col}".join(columns[index : index + HOURS_PER_PAGE])
-        for index in range(0, len(columns), HOURS_PER_PAGE)
+        "{col}".join(columns[index : index + per_page])
+        for index in range(0, len(columns), per_page)
     ]
+
+
+@dataclass(frozen=True)
+class Alert:
+    """A weather alert in force, such as "Winter Storm Warning"."""
+
+    event: str
+    ends: datetime | None  # in the place's own time
+
+
+async def fetch_alerts(session: aiohttp.ClientSession, place: Place) -> list[Alert]:
+    """The weather alerts in force at a place, from the US National Weather Service.
+
+    The service lists an alert from when it is issued until it ends or is
+    cancelled. It covers the United States only.
+    """
+    try:
+        data = await _get_json(
+            session, ALERTS_URL, point=f"{place.latitude:.4f},{place.longitude:.4f}"
+        )
+    except SourceError as err:
+        raise SourceError(
+            f"Could not get weather alerts for {place.name} (United States only): {err}."
+        ) from err
+    alerts: list[Alert] = []
+    try:
+        for feature in data.get("features") or []:
+            details = feature["properties"]
+            event = _clean(str(details.get("event") or ""))
+            if not event or any(alert.event == event for alert in alerts):
+                continue
+            ends = None
+            stamp = details.get("ends") or details.get("expires")
+            if stamp:
+                ends = datetime.fromisoformat(str(stamp)).replace(tzinfo=None)
+            alerts.append(Alert(event, ends))
+    except (KeyError, TypeError, ValueError, AttributeError) as err:
+        raise SourceError(f"Could not read the weather alerts for {place.name}.") from err
+    return alerts
+
+
+def alert_text(alert: Alert, now: datetime | None = None) -> str:
+    """A warning sign, the alert in red, and when it ends."""
+    text = f"{{icon:\u26a0\ufe0f}}{{{DOWN}}}{alert.event}{{}}"
+    if alert.ends is None:
+        return text
+    today = (now or datetime.now()).date()
+    day = "" if alert.ends.date() == today else f"{alert.ends:%a} "
+    return f"{text}\nuntil {day}{_clock_label(alert.ends)}"
+
+
+def _clock_label(when: datetime) -> str:
+    """7 PM, or 7:30 PM when not on the hour."""
+    hour = when.hour % 12 or 12
+    half = "AM" if when.hour < 12 else "PM"
+    return f"{hour} {half}" if when.minute == 0 else f"{hour}:{when.minute:02d} {half}"
 
 
 def outlook_text(forecast: Forecast) -> str:

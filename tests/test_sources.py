@@ -325,3 +325,27 @@ def test_daylight_text():
     assert not render.render_text(sources.daylight_text(shorter), 144, 24).scroll
     with pytest.raises(sources.SourceError):
         sources.daylight_text(sources.Sun("DC", sun.sunrise, sun.sunset))
+
+
+def test_alert_text_says_when_it_ends():
+    from datetime import datetime
+
+    now = datetime(2026, 12, 25, 9, 0)
+    today = sources.alert_text(sources.Alert("Winter Storm Warning", datetime(2026, 12, 25, 18, 0)), now)
+    later = sources.alert_text(sources.Alert("Flood Watch", datetime(2026, 12, 26, 6, 30)), now)
+    assert today == "{icon:\u26a0\ufe0f}{#ff0000}Winter Storm Warning{}\nuntil 6 PM"
+    assert later.endswith("\nuntil Sat 6:30 AM")
+    assert "\n" not in sources.alert_text(sources.Alert("Dense Fog Advisory", None), now)
+
+
+def test_hourly_pages_can_stop_at_twelve_hours_with_fewer_columns():
+    from datetime import datetime, timedelta
+
+    hours = tuple(
+        sources.HourOutlook(datetime(2026, 12, 25, 9) + timedelta(hours=n), 40 + n, 3, True)
+        for n in range(36)
+    )
+    forecast = sources.Forecast("Here", "F", 52, 34, 63, 80, (), hours)
+    pages = sources.hourly_texts(forecast, 2, 12, 3)
+    assert len(pages) == 2 and all(page.count("{col}") == 2 for page in pages)
+    assert pages[0].startswith("9AM") and "7PM" in pages[1]

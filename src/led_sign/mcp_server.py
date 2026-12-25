@@ -154,6 +154,9 @@ async def show_weather(
     hourly: bool = False,
     hourly_step: int = 1,
     daylight: bool = False,
+    hourly_hours: int = 36,
+    alerts: bool = False,
+    current: bool = True,
 ) -> str:
     """Show the current weather with an icon and today's high and low.
 
@@ -163,7 +166,10 @@ async def show_weather(
     from NOAA), and moon one page with the moon's phase. hourly adds the
     next 36 hours, four hours to a page with an icon and temperature each,
     hourly_step (1, 2 or 3) hours apart: 9, 5 or 3 pages per place. daylight adds the hours and minutes
-    of daylight today and tomorrow.
+    of daylight today and tomorrow. hourly_hours (12, 24 or 36) is how far
+    ahead the hourly pages go. alerts shows each weather alert in force (United
+    States only) on its own page from when it is issued until it ends.
+    current=False leaves out the page with the weather now.
 
     locations are towns or postal codes, such as ["Baltimore, Maryland",
     "90210"]. Several places are shown in turn. unit is "F" or "C".
@@ -181,6 +187,9 @@ async def show_weather(
         "hourly": hourly,
         "daylight": daylight,
         "hourly_step": hourly_step,
+        "hourly_hours": hourly_hours,
+        "alerts": alerts,
+        "current": current,
         "refresh_minutes": refresh_minutes,
         **_style("white", "black"),
     }

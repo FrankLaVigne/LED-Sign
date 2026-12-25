@@ -262,12 +262,19 @@
     <label for="weatherSeconds">Seconds per page, when there is more than one</label>
     <input type="text" id="weatherSeconds" inputmode="numeric" value="15" style="max-width:120px">
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:14px"><input type="checkbox" id="withForecast" style="width:17px;height:17px;accent-color:var(--accent)"> Add the next 24 hours</label>
-    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px;flex-wrap:wrap"><input type="checkbox" id="withHourly" style="width:17px;height:17px;accent-color:var(--accent)"> Add the next 36 hours, hour by hour
+    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px;flex-wrap:wrap"><input type="checkbox" id="withHourly" style="width:17px;height:17px;accent-color:var(--accent)"> Add the next
+      <select id="hourlyHours" aria-label="Hours ahead" style="width:auto;padding:5px 9px">
+        <option value="12">12 hours</option>
+        <option value="24">24 hours</option>
+        <option value="36">36 hours</option>
+      </select> hour by hour,
       <select id="hourlyStep" aria-label="Hours between columns" style="width:auto;padding:5px 9px">
-        <option value="1">every hour (9 pages)</option>
-        <option value="2">every 2 hours (5 pages)</option>
-        <option value="3">every 3 hours (3 pages)</option>
+        <option value="1">every hour</option>
+        <option value="2">every 2 hours</option>
+        <option value="3">every 3 hours</option>
       </select></label>
+    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withAlerts" style="width:17px;height:17px;accent-color:var(--accent)"> Show weather alerts while they are in force (United States, from the National Weather Service)</label>
+    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withCurrent" checked style="width:17px;height:17px;accent-color:var(--accent)"> Show the weather now</label>
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withOutlook" style="width:17px;height:17px;accent-color:var(--accent)"> Add a 3-day outlook</label>
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withSun" style="width:17px;height:17px;accent-color:var(--accent)"> Add sunrise and sunset</label>
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withDaylight" style="width:17px;height:17px;accent-color:var(--accent)"> Add hours of daylight, today and tomorrow</label>
@@ -888,7 +895,7 @@ const STARTERS = {
   clock: () => post("/api/clock", {}),
   worldclock: () => post("/api/worldclock", { places: $("cities").value, columns: state.clockView === "columns", seconds: $("clockSeconds").value }),
   stocks: () => post("/api/stocks", { symbols: $("symbols").value, refresh_minutes: Number($("stockRefresh").value) }),
-  weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked, forecast: $("withForecast").checked, hourly: $("withHourly").checked, hourly_step: Number($("hourlyStep").value), outlook: $("withOutlook").checked, sun: $("withSun").checked, daylight: $("withDaylight").checked, tides: $("withTides").checked, moon: $("withMoon").checked, seconds: $("weatherSeconds").value }),
+  weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked, forecast: $("withForecast").checked, hourly: $("withHourly").checked, hourly_step: Number($("hourlyStep").value), hourly_hours: Number($("hourlyHours").value), alerts: $("withAlerts").checked, current: $("withCurrent").checked, outlook: $("withOutlook").checked, sun: $("withSun").checked, daylight: $("withDaylight").checked, tides: $("withTides").checked, moon: $("withMoon").checked, seconds: $("weatherSeconds").value }),
   news: () => post("/api/news", { feeds: $("feeds").value, count: $("newsCount").value, only: $("newsOnly").value, skip: $("newsSkip").value, ticker: state.newsView === "ticker", two_lines: state.newsView === "twoline", screens: state.newsView === "screens", show_source: $("newsSource").checked, seconds: $("newsSeconds").value, refresh_minutes: Number($("newsRefresh").value) }),
   quote: () => post("/api/quote", { view: state.quoteView, seconds: $("quoteSeconds").value }),
   loop: () => post("/api/loop", { items: loopItems, seconds: $("loopSeconds").value }),
@@ -905,7 +912,8 @@ document.querySelectorAll("[data-start]").forEach((button) => {
       localStorage.setItem("symbols", $("symbols").value); localStorage.setItem("location", $("location").value);
       localStorage.setItem("cities", $("cities").value); localStorage.setItem("withClock", $("withClock").checked ? "1" : "");
       ["withForecast", "withHourly", "withOutlook", "withSun", "withDaylight", "withTides", "withMoon"].forEach((id) => localStorage.setItem(id, $(id).checked ? "1" : ""));
-      localStorage.setItem("hourlyStep", $("hourlyStep").value);
+      localStorage.setItem("hourlyStep", $("hourlyStep").value); localStorage.setItem("hourlyHours", $("hourlyHours").value);
+      localStorage.setItem("withAlerts", $("withAlerts").checked ? "1" : ""); localStorage.setItem("noCurrent", $("withCurrent").checked ? "" : "1");
       localStorage.setItem("countDate", $("countDate").value); localStorage.setItem("countLabel", $("countLabel").value);
       ["feeds", "newsOnly", "newsSkip", "newsCount", "newsSeconds"].forEach((id) => localStorage.setItem(id, $(id).value));
     } catch { /* ignore */ }
@@ -1014,6 +1022,9 @@ try {
   $("withClock").checked = Boolean(localStorage.getItem("withClock"));
   ["withForecast", "withHourly", "withOutlook", "withSun", "withDaylight", "withTides", "withMoon"].forEach((id) => { $(id).checked = Boolean(localStorage.getItem(id)); });
   $("hourlyStep").value = localStorage.getItem("hourlyStep") || "1";
+  $("hourlyHours").value = localStorage.getItem("hourlyHours") || "36";
+  $("withAlerts").checked = Boolean(localStorage.getItem("withAlerts"));
+  $("withCurrent").checked = !localStorage.getItem("noCurrent");
   $("countLabel").value = localStorage.getItem("countLabel") || "";
   $("feeds").value = localStorage.getItem("feeds") || "BBC, NPR";
   $("newsOnly").value = localStorage.getItem("newsOnly") || "";

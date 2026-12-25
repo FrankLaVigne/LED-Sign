@@ -546,3 +546,38 @@ def test_pinned_transfer_has_two_areas_side_by_side():
     assert [area(block) for block in captured] == [
         (0, 108), (108, 36), (36, 108), (0, 36), (36, 72), (0, 36), (108, 36)
     ]
+
+
+def test_weather_alerts_lead_the_pages_and_the_current_page_can_go(monkeypatch):
+    async def find_place(session, query):
+        return sources.Place("Mount Airy", 39.37, -77.15)
+
+    async def fetch_forecast(session, place, unit):
+        hours = tuple(
+            sources.HourOutlook(datetime(2026, 12, 25, 9) + timedelta(hours=n), 40 + n, 3, True)
+            for n in range(36)
+        )
+        return sources.Forecast("Mount Airy", unit, 52, 34, 63, 80, (), hours)
+
+    async def fetch_alerts(session, place):
+        return [sources.Alert("Winter Storm Warning", None)]
+
+    monkeypatch.setattr(sources, "find_place", find_place)
+    monkeypatch.setattr(sources, "fetch_forecast", fetch_forecast)
+    monkeypatch.setattr(sources, "fetch_alerts", fetch_alerts)
+
+    async def go():
+        c = make()
+        await c.start_weather(
+            "21771", hourly=True, hourly_step=2, hourly_hours=12, alerts=True, current=False
+        )
+        status = c.status()
+        with pytest.raises(ValueError):
+            await c.start_weather("21771", current=False)
+        await c.close()
+        return status
+
+    status = run(go())
+    assert "Winter Storm Warning" in status["text"]
+    assert status["pages"] == 3  # the alert, then six columns four to a page
+    assert "alerts" in status["detail"]

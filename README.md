@@ -32,6 +32,8 @@ Then open <http://127.0.0.1:8000>. The page has a live preview of the sign and o
 
 On a holiday the clock and a city's own world clock screen show an emoji next to the day, and a countdown to a holiday shows one at the left: New Year's Eve and Day, Valentine's Day, St Patrick's Day, Easter, the Fourth of July, Halloween, Thanksgiving (United States), Christmas Eve and Christmas.
 
+The Weather tab can also show each weather alert in force at a place on a page of its own, from when it is issued until it ends. Alerts come from the US [National Weather Service](https://www.weather.gov/) and cover the United States only. United States ZIP codes are looked up with [Zippopotam.us](https://zippopotam.us/).
+
 The card above the tabs can pin the time, and the temperature at a place, to the left or right quarter or third of the sign. Stocks can take an area of the same size at the other end, one at a time: the symbol in green, red or yellow over the day's change. Everything else is then shown in the rest of the sign and scrolls past the pinned parts. The time is redrawn each minute, which starts a scrolling message again from its beginning.
 
 Everything except a plain message keeps itself up to date for as long as the web app is running. The bar under the preview says what is running, and its "Stop updating" button freezes the sign on what it shows. Sending a message also stops whatever was running.

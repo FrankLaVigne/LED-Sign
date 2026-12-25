@@ -60,6 +60,7 @@ PIN_SIDES = ("left", "right")
 PIN_SIZES = {"quarter": 4, "third": 3}  # the pinned area is the sign's width over this
 PIN_GAP = 2  # dark columns between the pinned area and the rest
 PIN_WEATHER_REFRESH = 900.0
+ALERT_REFRESH = 120.0  # how often to look for new weather alerts
 
 SEND_ERRORS = (ble.SignError, ble.SignNotFound, BleakError, TimeoutError, OSError)
 
@@ -847,10 +848,19 @@ class SignController:
         hourly: bool = False,
         hourly_step: int = 1,
         daylight: bool = False,
+        hourly_hours: int = sources.HOURLY_HOURS,
+        alerts: bool = False,
+        current: bool = True,
     ) -> None:
         """Show the weather for one or more places, one page each.
 
-        ``hourly`` adds each place's next 36 hours, four hours to a page,
+        ``hourly_hours`` (12, 24 or 36) is how far ahead the hourly pages go.
+        ``alerts`` puts each weather alert in force at a place (United States
+        only) on a page of its own, ahead of the rest, from when it is issued
+        until it ends; they are looked for every two minutes. ``current``
+        off leaves out the page with the weather now.
+
+        ``hourly`` adds each place's coming hours, up to four hours to a page,
         ``hourly_step`` (1, 2 or 3) hours apart. ``daylight`` adds how many
         hours and minutes the sun is up today and tomorrow.
 
@@ -866,6 +876,12 @@ class SignController:
             hourly_step = int(hourly_step)
         if hourly_step not in sources.HOURLY_STEPS:
             raise ValueError("The hourly forecast can be 1, 2 or 3 hours apart.")
+        if isinstance(hourly_hours, str) and hourly_hours.strip().isdigit():
+            hourly_hours = int(hourly_hours)
+        if hourly_hours not in sources.HOURLY_SPANS:
+            raise ValueError("The hourly forecast can cover 12, 24 or 36 hours.")
+        if not (current or forecast or hourly or outlook or sun or daylight or tides or moon or with_clock):
+            raise ValueError("Choose at least one kind of weather page.")
         refresh = max(MIN_REFRESH, float(refresh))
         wanted = sources.parse_places(locations)
         places = [await sources.find_place(self._http(), place) for place in wanted]
@@ -874,18 +890,41 @@ class SignController:
             if tides
             else []
         )
-        cache: dict = {"pages": [], "at": 0.0}
+        cache: dict = {"pages": [], "at": 0.0, "alerts": [], "alerts_at": None}
+
+        async def alert_pages() -> list[Page]:
+            """The alerts in force, looked up again when the last look is old."""
+            now = asyncio.get_running_loop().time()
+            if cache["alerts_at"] is None or now - cache["alerts_at"] >= ALERT_REFRESH:
+                first = cache["alerts_at"] is None
+                cache["alerts_at"] = now
+                try:
+                    found = []
+                    for place in places:
+                        for alert in await sources.fetch_alerts(self._http(), place):
+                            found.append(Page(sources.alert_text(alert), layout="auto"))
+                    cache["alerts"] = found
+                except sources.SourceError as err:
+                    if first:
+                        raise
+                    # Keep showing the alerts last heard of.
+                    LOGGER.warning("%s", err)
+            return cache["alerts"]
 
         async def make_pages() -> list[str | Page]:
             now = asyncio.get_running_loop().time()
-            if not cache["pages"] or now - cache["at"] >= refresh:
+            warnings = await alert_pages() if alerts else []
+            if not cache["at"] or now - cache["at"] >= refresh:
                 pages = []
+                # As many columns as the area has room for: narrower beside a pinned clock.
+                per_page = max(2, min(sources.HOURS_PER_PAGE, self.size[0] // 36))
                 for number, place in enumerate(places):
-                    pages.append(
-                        sources.weather_text(
-                            await sources.fetch_weather(self._http(), place, unit)
+                    if current:
+                        pages.append(
+                            sources.weather_text(
+                                await sources.fetch_weather(self._http(), place, unit)
+                            )
                         )
-                    )
                     if forecast or outlook or hourly:
                         ahead = await sources.fetch_forecast(self._http(), place, unit)
                         if forecast:
@@ -893,7 +932,9 @@ class SignController:
                         if hourly:
                             pages.extend(
                                 Page(text, layout="auto")
-                                for text in sources.hourly_texts(ahead, hourly_step)
+                                for text in sources.hourly_texts(
+                                    ahead, hourly_step, hourly_hours, per_page
+                                )
                             )
                         if outlook:
                             pages.append(Page(sources.outlook_text(ahead), layout="auto"))
@@ -908,18 +949,24 @@ class SignController:
                 if moon:
                     pages.append(sources.moon_text(sources.moon_phase(datetime.now(timezone.utc))))
                 cache["pages"] = pages
-                cache["at"] = now
+                cache["at"] = now or 1e-9
             clock = [clock_text(DEFAULT_CLOCK_FORMAT, datetime.now())] if with_clock else []
-            return clock + cache["pages"]
+            return warnings + clock + cache["pages"]
 
         # With a clock page, the pages are made again each minute so the time
         # stays right; the forecast itself is only fetched every ``refresh``.
-        wait = self._until_next_minute if with_clock else (lambda: refresh)
+        if with_clock:
+            wait = self._until_next_minute
+        elif alerts:
+            wait = lambda: min(refresh, ALERT_REFRESH)  # noqa: E731
+        else:
+            wait = lambda: refresh  # noqa: E731
         detail = ", ".join(place.label or place.name for place in places)
         extras = [
             name
             for name, on in (
                 ("next 24 hours", forecast),
+                ("alerts", alerts),
                 ("hourly", hourly),
                 ("3-day outlook", outlook),
                 ("sun", sun),
