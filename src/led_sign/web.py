@@ -227,6 +227,18 @@ async def image_current(request: web.Request) -> web.Response:
     )
 
 
+async def screen(request: web.Request) -> web.Response:
+    """What the app last sent, as a picture: the terminal app shows this."""
+    controller = request.app[CONTROLLER]
+    if controller.picture is not None:
+        rendered = render.Rendered(controller.picture, controller.scrolling, 0, ())
+    elif controller.sent_at is None:
+        raise web.HTTPNotFound()
+    else:
+        rendered = controller.preview(controller.text, controller.style)
+    return _picture_response(controller, rendered)
+
+
 async def message(request: web.Request) -> web.Response:
     controller = request.app[CONTROLLER]
     data = await _body(request)
@@ -412,6 +424,7 @@ def create_app(controller: SignController, *, locate_on_start: bool = True) -> w
             web.get("/", index),
             web.get("/api/status", status),
             web.get("/api/preview", preview),
+            web.get("/api/screen", screen),
             web.get("/api/emoji", emoji_list),
             web.post("/api/message", message),
             web.post("/api/image", image),

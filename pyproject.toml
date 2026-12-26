@@ -10,6 +10,7 @@ dependencies = [
     "bleak>=1.1",
     "mcp>=2",
     "pillow>=11",
+    "textual>=1",
     "uharfbuzz>=0.50",
 ]
 
@@ -17,6 +18,7 @@ dependencies = [
 sign = "led_sign.cli:main"
 sign-web = "led_sign.web:main"
 sign-mcp = "led_sign.mcp_server:main"
+sign-tui = "led_sign.tui:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]

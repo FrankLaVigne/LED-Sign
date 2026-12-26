@@ -15,6 +15,7 @@ uv run sign --preview out.png "Hello world"    # render to a file, no sign neede
 uv run sign --debug "Hi"                       # log every packet sent and received
 uv run sign --scan                             # list signs in range
 uv run sign-mcp                                # MCP server (needs sign-web running)
+uv run sign-tui                                # terminal app (needs sign-web running)
 ```
 
 Anything that talks to the sign needs it powered on, in range, and not connected to the CoolLED1248 phone app. Only one process can hold the sign, so do not run `sign` while `sign-web` is running. Tests never touch Bluetooth or the network; `tests/fakes.py` stands in for the sign.
@@ -35,7 +36,7 @@ Everything is in `src/led_sign`. The layers, bottom up:
 - `emoji.py` and `emoji_data.json`: the Unicode emoji list for the web page's picker, filtered to what the system emoji font can draw. Rebuild the JSON with `tools/build_emoji_data.py` when Unicode adds emoji.
 - `sources.py`: fetches stock quotes (Yahoo), weather, sunrise and places (Open-Meteo) and tides (NOAA, United States only), reads RSS and Atom feeds for headlines, reads Maryland's CHART traffic feeds (travel times and incidents), works out the moon's phase, and turns them into marked-up text.
 - `controller.py`: `SignController` owns the Bluetooth connection and the current mode. Every front end goes through it. A live mode is a function that returns a list of pages (`Page`, which can override colour, layout and seconds); the controller re-sends when the text changes and, with several pages, sends the next one when the current page's time is up. Mode changes hold `_mode_lock` from stopping the old mode to starting the new task, so overlapping requests cannot leave a task running that nothing can stop. It disconnects after 25 idle seconds so the phone app can get in. A `Pin` (set with `set_pin`) takes one or both ends of the sign: `size` then gives the area left for content, `_send` adds the pinned areas to every transfer, and a background task re-sends the current picture when the pinned minute changes.
-- Front ends: `cli.py` (uses a controller directly), `web.py` (aiohttp, serves `static/index.html` and a JSON API under `/api/`), and `mcp_server.py` (a thin HTTP client of the web app, because the web app holds the one connection).
+- Front ends: `cli.py` (uses a controller directly), `web.py` (aiohttp, serves `static/index.html` and a JSON API under `/api/`), `mcp_server.py` and `tui.py` (thin HTTP clients of the web app, because the web app holds the one connection; `tui.py` is a Textual app that draws the sign with half-block characters from `/api/screen`).
 
 The sign is sent pictures, never text commands: text is always rendered on the host first.
 

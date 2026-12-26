@@ -67,6 +67,10 @@ uv run sign --scan                         # list the signs in range
 
 The modes from `--clock` down to `--countdown` run until you press Ctrl-C. `uv run sign --help` lists every option. The command line connects to the sign itself, so stop it before starting the web app, and the other way round.
 
+## Terminal app
+
+`uv run sign-tui` shows what is on the sign, drawn in the terminal, with a tab for each kind of content and one for the pinned time and temperature. It talks to the web app, so `uv run sign-web` has to be running; `--url` or `LED_SIGN_URL` says where. A terminal at least 146 columns wide shows the sign pixel for pixel. Ctrl-S stops updates and Ctrl-Q quits.
+
 ## MCP server for AI agents
 
 `uv run sign-mcp` is an [MCP](https://modelcontextprotocol.io/) server with tools to show a message, the clock, a world clock, stocks, weather, news headlines, the quote of the day, a countdown or a loop of pages, to stop updates, and to read the sign's status. It talks to the web app, so `uv run sign-web` has to be running. Set `LED_SIGN_URL` if the web app is not at `http://127.0.0.1:8000`.
