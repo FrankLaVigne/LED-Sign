@@ -157,6 +157,7 @@ async def show_weather(
     hourly_hours: int = 36,
     alerts: bool = False,
     current: bool = True,
+    wind: bool = False,
 ) -> str:
     """Show the current weather with an icon and today's high and low.
 
@@ -169,7 +170,8 @@ async def show_weather(
     of daylight today and tomorrow. hourly_hours (12, 24 or 36) is how far
     ahead the hourly pages go. alerts shows each weather alert in force (United
     States only) on its own page from when it is issued until it ends.
-    current=False leaves out the page with the weather now.
+    current=False leaves out the page with the weather now. wind adds a page
+    with wind speed and direction, gusts and the wind chill.
 
     locations are towns or postal codes, such as ["Baltimore, Maryland",
     "90210"]. Several places are shown in turn. unit is "F" or "C".
@@ -190,6 +192,7 @@ async def show_weather(
         "hourly_hours": hourly_hours,
         "alerts": alerts,
         "current": current,
+        "wind": wind,
         "refresh_minutes": refresh_minutes,
         **_style("white", "black"),
     }

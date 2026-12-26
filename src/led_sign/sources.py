@@ -580,6 +580,49 @@ class Weather:
     code: int
     is_day: bool
     unit: str  # "F" or "C"
+    wind: float = 0.0  # miles an hour
+    gusts: float = 0.0  # miles an hour
+    wind_from: float | None = None  # degrees; 0 is from the north
+
+    @property
+    def wind_chill(self) -> float | None:
+        """How cold the wind makes it feel, in this weather's unit.
+
+        The US National Weather Service formula, which applies at 50°F or
+        colder with a wind of at least 3 miles an hour; otherwise None.
+        """
+        fahrenheit = self.temperature if self.unit == "F" else self.temperature * 9 / 5 + 32
+        if fahrenheit > 50 or self.wind < 3:
+            return None
+        blow = self.wind**0.16
+        chill = 35.74 + 0.6215 * fahrenheit - 35.75 * blow + 0.4275 * fahrenheit * blow
+        chill = min(chill, fahrenheit)
+        return chill if self.unit == "F" else (chill - 32) * 5 / 9
+
+
+COMPASS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+
+
+def wind_text(weather: Weather) -> str:
+    """The wind's speed and where it blows from, then gusts and the wind chill."""
+    metric = weather.unit == "C"
+    scale, name = (1.609344, "km/h") if metric else (1.0, "mph")
+    speed = round(weather.wind * scale)
+    if speed < 1:
+        top = "Wind calm"
+    else:
+        top = f"Wind {speed} {name}"
+        if weather.wind_from is not None:
+            top += f" {COMPASS[round(weather.wind_from / 45) % 8]}"
+    parts = []
+    gusts = round(weather.gusts * scale)
+    if gusts > speed:
+        parts.append(f"Gusts {gusts}")
+    chill = weather.wind_chill
+    if chill is not None:
+        parts.append(f"{{{COOL}}}Feels {round(chill)}\u00b0{{}}")
+    text = f"{{icon:\U0001F4A8}}{top}"
+    return f"{text}\n{' '.join(parts)}" if parts else text
 
 
 # WMO weather codes, as used by Open-Meteo: (description, day emoji, night emoji).
@@ -695,7 +738,8 @@ async def fetch_weather(
             FORECAST_URL,
             latitude=f"{place.latitude:.4f}",
             longitude=f"{place.longitude:.4f}",
-            current="temperature_2m,weather_code,is_day",
+            current="temperature_2m,weather_code,is_day,wind_speed_10m,wind_gusts_10m,wind_direction_10m",
+            wind_speed_unit="mph",
             daily="temperature_2m_max,temperature_2m_min",
             temperature_unit="fahrenheit" if unit == "F" else "celsius",
             timezone="auto",
@@ -711,6 +755,13 @@ async def fetch_weather(
             code=int(current["weather_code"]),
             is_day=bool(current.get("is_day", 1)),
             unit=unit,
+            wind=float(current.get("wind_speed_10m") or 0),
+            gusts=float(current.get("wind_gusts_10m") or 0),
+            wind_from=(
+                float(current["wind_direction_10m"])
+                if current.get("wind_direction_10m") is not None
+                else None
+            ),
         )
     except SourceError as err:
         raise SourceError(f"Could not get the weather for {place.name}: {err}.") from err

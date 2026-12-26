@@ -52,7 +52,7 @@ STILL_MODES = ("message", "image")  # sent once; nothing to keep up to date
 MODES = ("idle", "message", "image", "clock", "worldclock", "stocks", "weather", "news", "quote", "countdown", "loop")
 MAX_LOOP_ITEMS = 12
 CLOCK_COLUMNS = 3  # places side by side on one world clock page
-WEATHER_VIEWS = ("now", "next24", "outlook", "sun", "daylight", "tides")
+WEATHER_VIEWS = ("now", "wind", "next24", "outlook", "sun", "daylight", "tides")
 MAX_DWELL = 3600.0
 MAX_LABEL_LENGTH = 60
 
@@ -851,6 +851,7 @@ class SignController:
         hourly_hours: int = sources.HOURLY_HOURS,
         alerts: bool = False,
         current: bool = True,
+        wind: bool = False,
     ) -> None:
         """Show the weather for one or more places, one page each.
 
@@ -858,7 +859,9 @@ class SignController:
         ``alerts`` puts each weather alert in force at a place (United States
         only) on a page of its own, ahead of the rest, from when it is issued
         until it ends; they are looked for every two minutes. ``current``
-        off leaves out the page with the weather now.
+        off leaves out the page with the weather now. ``wind`` adds a page
+        with the wind's speed and direction, gusts, and the wind chill when
+        it is cold enough to have one.
 
         ``hourly`` adds each place's coming hours, up to four hours to a page,
         ``hourly_step`` (1, 2 or 3) hours apart. ``daylight`` adds how many
@@ -880,7 +883,7 @@ class SignController:
             hourly_hours = int(hourly_hours)
         if hourly_hours not in sources.HOURLY_SPANS:
             raise ValueError("The hourly forecast can cover 12, 24 or 36 hours.")
-        if not (current or forecast or hourly or outlook or sun or daylight or tides or moon or with_clock):
+        if not (current or wind or forecast or hourly or outlook or sun or daylight or tides or moon or with_clock):
             raise ValueError("Choose at least one kind of weather page.")
         refresh = max(MIN_REFRESH, float(refresh))
         wanted = sources.parse_places(locations)
@@ -919,12 +922,12 @@ class SignController:
                 # As many columns as the area has room for: narrower beside a pinned clock.
                 per_page = max(2, min(sources.HOURS_PER_PAGE, self.size[0] // 36))
                 for number, place in enumerate(places):
-                    if current:
-                        pages.append(
-                            sources.weather_text(
-                                await sources.fetch_weather(self._http(), place, unit)
-                            )
-                        )
+                    if current or wind:
+                        now_there = await sources.fetch_weather(self._http(), place, unit)
+                        if current:
+                            pages.append(sources.weather_text(now_there))
+                        if wind:
+                            pages.append(sources.wind_text(now_there))
                     if forecast or outlook or hourly:
                         ahead = await sources.fetch_forecast(self._http(), place, unit)
                         if forecast:
@@ -967,6 +970,7 @@ class SignController:
             for name, on in (
                 ("next 24 hours", forecast),
                 ("alerts", alerts),
+                ("wind", wind),
                 ("hourly", hourly),
                 ("3-day outlook", outlook),
                 ("sun", sun),
@@ -1238,10 +1242,9 @@ class SignController:
                     return sources.daylight_text(await sources.fetch_sun(self._http(), place))
                 if view == "tides":
                     return await self._tide_page(place, station)
-                if view == "now":
-                    return sources.weather_text(
-                        await sources.fetch_weather(self._http(), place, unit)
-                    )
+                if view in ("now", "wind"):
+                    found = await sources.fetch_weather(self._http(), place, unit)
+                    return sources.wind_text(found) if view == "wind" else sources.weather_text(found)
                 ahead = await sources.fetch_forecast(self._http(), place, unit)
                 return (
                     sources.next_day_text(ahead)

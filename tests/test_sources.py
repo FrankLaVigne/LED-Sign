@@ -349,3 +349,19 @@ def test_hourly_pages_can_stop_at_twelve_hours_with_fewer_columns():
     pages = sources.hourly_texts(forecast, 2, 12, 3)
     assert len(pages) == 2 and all(page.count("{col}") == 2 for page in pages)
     assert pages[0].startswith("9AM") and "7PM" in pages[1]
+
+
+def test_wind_page_has_speed_direction_gusts_and_wind_chill():
+    cold = sources.Weather("Here", 32, 35, 28, 3, True, "F", wind=12, gusts=25, wind_from=315)
+    assert round(cold.wind_chill) == 23
+    assert sources.wind_text(cold) == (
+        "{icon:\U0001F4A8}Wind 12 mph NW\nGusts 25 {#55aaff}Feels 23\u00b0{}"
+    )
+    warm = sources.Weather("Here", 70, 75, 60, 0, True, "F", wind=12, gusts=10, wind_from=0)
+    assert warm.wind_chill is None
+    assert sources.wind_text(warm) == "{icon:\U0001F4A8}Wind 12 mph N"
+    still = sources.Weather("Here", 20, 25, 10, 0, True, "F")
+    assert still.wind_chill is None and sources.wind_text(still).endswith("Wind calm")
+    metric = sources.Weather("Here", 0, 2, -3, 3, True, "C", wind=12, gusts=12, wind_from=180)
+    assert sources.wind_text(metric).startswith("{icon:\U0001F4A8}Wind 19 km/h S\n")
+    assert round(metric.wind_chill) == -5
