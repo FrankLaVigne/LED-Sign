@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -803,6 +804,86 @@ def render_text(
 IMAGE_FITS = ("fit", "fill", "stretch", "scroll")
 MAX_IMAGE_BYTES = 12_000_000
 MAX_IMAGE_PIXELS = 50_000_000
+
+
+def _blend(low: tuple[int, int, int], high: tuple[int, int, int], share: float) -> tuple[int, int, int]:
+    return tuple(round(a + (b - a) * share) for a, b in zip(low, high))
+
+
+def temperature_graph(
+    hours: Sequence[float],
+    now: int,
+    width: int,
+    height: int,
+    *,
+    cool: str = "#55aaff",
+    warm: str = "#ff8800",
+    font_path: str | None = None,
+) -> Image.Image:
+    """Draw a day's temperatures as a line from midnight to midnight.
+
+    The high and the low are written at the left. The line runs from the
+    cool colour at the day's low to the warm one at its high, bright up to
+    the hour ``now`` (marked with a white dot) and dimmer after it, over a
+    faint fill. Ticks along the bottom mark 6 am, noon and 6 pm.
+    """
+    if len(hours) < 2:
+        raise ValueError("A graph needs at least two temperatures.")
+    high, low = max(hours), min(hours)
+    labels = render_text(
+        f"{{{warm}}}{round(high)}\u00b0{{}}\n{{{cool}}}{round(low)}\u00b0{{}}",
+        min(26, width // 3), height, font_path=font_path, layout="static",
+    ).image
+    box = labels.getbbox() or (0, 0, 1, 1)
+    labels = labels.crop((box[0], 0, box[2], height))
+    image = Image.new("RGB", (width, height), "black")
+    image.paste(labels, (0, 0))
+    left = labels.width + 3
+    span = width - left
+    if span < 12:
+        raise ValueError("The sign is too narrow for a temperature graph.")
+    top, bottom = 1, height - 4
+    cool_rgb, warm_rgb = ImageColor.getrgb(cool)[:3], ImageColor.getrgb(warm)[:3]
+    last = len(hours) - 1
+    pixels = image.load()
+
+    def at(x: int) -> tuple[float, float]:
+        """The hour and the temperature at column ``x`` of the graph."""
+        hour = x * last / (span - 1)
+        index = min(int(hour), last - 1)
+        return hour, hours[index] + (hours[index + 1] - hours[index]) * (hour - index)
+
+    def row(value: float) -> int:
+        share = (value - low) / (high - low) if high > low else 0.5
+        return round(bottom - share * (bottom - top))
+
+    before = None
+    for x in range(span):
+        hour, value = at(x)
+        y = row(value)
+        share = (value - low) / (high - low) if high > low else 0.5
+        colour = _blend(cool_rgb, warm_rgb, share)
+        if hour > now + 0.5:
+            colour = tuple(part * 5 // 9 for part in colour)
+        for below in range(y + 1, bottom + 1):
+            pixels[left + x, below] = tuple(part // 6 for part in colour)
+        first, final = (y, y) if before is None else (min(before, y), max(before, y))
+        for line in range(first, final + 1):
+            if before is None or line != before or line == y:
+                pixels[left + x, line] = colour
+        before = y
+    for mark, tall in ((6, 1), (12, 2), (18, 1)):
+        if mark <= last:
+            x = left + round(mark * (span - 1) / last)
+            for line in range(height - tall, height):
+                pixels[x, line] = (110, 110, 110)
+    here = left + round(min(now, last) * (span - 1) / last)
+    centre = row(hours[min(now, last)])
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            if abs(dx) + abs(dy) < 2 and left <= here + dx < width and 0 <= centre + dy < height:
+                pixels[here + dx, centre + dy] = (255, 255, 255)
+    return image
 
 
 def open_image(data: bytes) -> Image.Image:

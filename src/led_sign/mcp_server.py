@@ -158,6 +158,7 @@ async def show_weather(
     alerts: bool = False,
     current: bool = True,
     wind: bool = False,
+    graph: bool = False,
 ) -> str:
     """Show the current weather with an icon and today's high and low.
 
@@ -171,7 +172,8 @@ async def show_weather(
     ahead the hourly pages go. alerts shows each weather alert in force (United
     States only) on its own page from when it is issued until it ends.
     current=False leaves out the page with the weather now. wind adds a page
-    with wind speed and direction, gusts and the wind chill.
+    with wind speed and direction, gusts and the wind chill. graph adds a
+    page that draws today's temperature as a line from midnight to midnight.
 
     locations are towns or postal codes, such as ["Baltimore, Maryland",
     "90210"]. Several places are shown in turn. unit is "F" or "C".
@@ -193,6 +195,7 @@ async def show_weather(
         "alerts": alerts,
         "current": current,
         "wind": wind,
+        "graph": graph,
         "refresh_minutes": refresh_minutes,
         **_style("white", "black"),
     }
@@ -351,22 +354,25 @@ async def pin_time(
     unit: str = "F",
     symbols: str = "",
     edge: str = "line",
+    shade: str = "",
 ) -> str:
     """Hold the time, and the temperature at a place, at one end of the sign.
 
     Everything shown afterwards uses the rest of the sign and scrolls past the
-    pinned part. ``side`` is "left" or "right"; ``size`` is "quarter" or
-    "third" of the sign's width. ``place`` is a town or postal code for the
+    pinned part. ``side`` is "left" or "right"; ``size`` is "small"
+    (the narrowest that stays readable), or "quarter" or "third" of the
+    sign's width. ``place`` is a town or postal code for the
     temperature; leave it empty to pin only the time. ``symbols`` (for
     example "AAPL, MSFT") adds an area of the same size at the other end
     showing those stocks one at a time, standing still. ``edge`` sets the
-    pinned part apart: "line" (a dim line beside it), "shade" (a dark blue
-    background) or "none". Use ``unpin_time`` to give the whole sign
+    pinned part apart: "line" (a dim line beside it), "shade" (a background
+    of the colour ``shade``, such as "#001133" or "navy"; dark blue when
+    empty) or "none". Use ``unpin_time`` to give the whole sign
     back.
     """
     body = {
         "enabled": True, "side": side, "size": size, "place": place, "unit": unit,
-        "symbols": symbols, "edge": edge,
+        "symbols": symbols, "edge": edge, "shade": shade,
     }
     return _summary(await _call("POST", "/api/pin", body))
 

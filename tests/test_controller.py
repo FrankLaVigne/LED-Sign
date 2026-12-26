@@ -492,7 +492,7 @@ def test_pin_holds_the_time_and_temperature_beside_everything_else(monkeypatch):
     assert text.startswith("7:05\n") and "40\u00b0" in text
     assert status["pin"] == {
         "side": "left", "size": "third", "place": "Baltimore", "unit": "F", "symbols": "",
-        "edge": "line",
+        "edge": "line", "shade": "#001133",
     }
     area, (clock, tiles), symbols = stocks
     assert area == (72, 24) and symbols == "AAPL, MSFT"
@@ -619,7 +619,7 @@ def test_traffic_shows_travel_times_then_incidents(monkeypatch):
 
 
 def test_pinned_area_edges():
-    line = (0x44, 0x44, 0x44)
+    line = (0x77, 0x77, 0x77)
     right = ctl.pin_area(["7:05"], "right", 36, 24, "line")
     left = ctl.pin_area(["7:05"], "left", 36, 24, "line")
     assert all(right.getpixel((0, y)) == line for y in range(24))
@@ -627,7 +627,42 @@ def test_pinned_area_edges():
     assert right.getpixel((1, 0)) == (0, 0, 0) and left.getpixel((34, 0)) == (0, 0, 0)
     shade = ctl.pin_area(["7:05"], "right", 36, 24, "shade")
     assert shade.getpixel((0, 0)) == shade.getpixel((35, 23)) == (0x00, 0x11, 0x33)
+    green = ctl.pin_area(["7:05"], "left", 36, 24, "shade", "#003300")
+    assert green.getpixel((35, 0)) == (0x00, 0x33, 0x00)
+    with pytest.raises(ValueError):
+        run(make().set_pin(edge="shade", shade="nope"))
     plain = ctl.pin_area(["7:05"], "right", 36, 24, "none")
     assert plain.getpixel((0, 0)) == (0, 0, 0) and all(plain.getpixel((0, y)) == (0, 0, 0) for y in range(24))
     with pytest.raises(ValueError):
         run(make().set_pin(edge="dots"))
+
+
+def test_small_pin_holds_the_widest_time_and_temperature():
+    assert ctl.Pin(size="small").width(144) == 30
+    for text in ("12:55\n\U0001f327\ufe0f-10\u00b0", "12:55\n\u2600\ufe0f102\u00b0"):
+        assert ctl.pin_area([text], "right", 30, 24, "line").size == (30, 24)
+
+
+def test_weather_graph_page_is_a_picture(monkeypatch):
+    async def find_place(session, name):
+        return sources.Place("Baltimore", 39.29, -76.61)
+
+    hours = tuple(30 + abs(12 - hour) * -1.5 + 18 for hour in range(24))
+
+    async def fetch_day_temperatures(session, place, unit):
+        return sources.DayTemperatures("Baltimore", unit, hours, 9)
+
+    monkeypatch.setattr(sources, "find_place", find_place)
+    monkeypatch.setattr(sources, "fetch_day_temperatures", fetch_day_temperatures)
+
+    async def go():
+        c = make()
+        await c.start_weather("Baltimore", current=False, graph=True)
+        status, picture = c.status(), c.picture
+        await c.close()
+        return status, picture
+
+    status, picture = run(go())
+    assert status["mode"] == "weather" and "temperature graph" in status["detail"]
+    assert status["text"].startswith("graph Baltimore 9 ") and not status["scrolling"]
+    assert picture.size == (144, 24)

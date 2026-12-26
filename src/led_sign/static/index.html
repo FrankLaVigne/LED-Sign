@@ -120,6 +120,7 @@
           <button data-side="right" aria-pressed="true">Right</button>
         </div>
         <div class="seg" id="pinSize">
+          <button data-size="small" aria-pressed="false">Small</button>
           <button data-size="quarter" aria-pressed="true">A quarter</button>
           <button data-size="third" aria-pressed="false">A third</button>
         </div>
@@ -128,13 +129,14 @@
           <button data-edge="shade" aria-pressed="false">Shade</button>
           <button data-edge="none" aria-pressed="false">Plain</button>
         </div>
+        <input type="color" id="pinShade" value="#001133" title="Background colour for Shade" aria-label="Background colour for the pinned part" style="width:44px;padding:2px">
         <input id="pinPlace" placeholder="Town or ZIP for the temperature" aria-label="Place for the pinned temperature" style="flex:1;min-width:160px">
       </div>
       <div class="row" style="margin-top:8px">
         <input id="pinSymbols" placeholder="Stocks at the other end (optional): AAPL, MSFT" aria-label="Stocks for the other end" style="flex:1;min-width:160px">
         <button id="pinApply">Apply</button>
       </div>
-      <div class="hint">Everything else is shown in the rest of the sign, and scrolls past the pinned part. A dim line or a dark blue shade sets the pinned part apart. Leave the place empty to pin only the time. Stocks get an area of the same size at the other end and stand still there, one at a time: the symbol in green when up, red when down or yellow when unchanged, over the day's change. The next stock is shown each time the sign is sent a picture, which is at least once a minute. The time is redrawn each minute, which starts a scrolling message again from its beginning.</div>
+      <div class="hint">Everything else is shown in the rest of the sign, and scrolls past the pinned part. A dim line or a shade sets the pinned part apart; the colour box picks the shade's background, and dark colours work best. Leave the place empty to pin only the time. Stocks get an area of the same size at the other end and stand still there, one at a time: the symbol in green when up, red when down or yellow when unchanged, over the day's change. The next stock is shown each time the sign is sent a picture, which is at least once a minute. The time is redrawn each minute, which starts a scrolling message again from its beginning.</div>
     </div>
     <div class="note" id="pinNote"></div>
   </section>
@@ -268,6 +270,7 @@
     <label for="weatherSeconds">Seconds per page, when there is more than one</label>
     <input type="text" id="weatherSeconds" inputmode="numeric" value="15" style="max-width:120px">
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:14px"><input type="checkbox" id="withWind" style="width:17px;height:17px;accent-color:var(--accent)"> Add wind speed, gusts and wind chill</label>
+    <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:14px"><input type="checkbox" id="withGraph" style="width:17px;height:17px;accent-color:var(--accent)"> Add a graph of today's temperature</label>
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px"><input type="checkbox" id="withForecast" style="width:17px;height:17px;accent-color:var(--accent)"> Add the next 24 hours</label>
     <label style="display:flex;align-items:center;gap:8px;color:var(--text);font-size:15px;margin-top:8px;flex-wrap:wrap"><input type="checkbox" id="withHourly" style="width:17px;height:17px;accent-color:var(--accent)"> Add the next
       <select id="hourlyHours" aria-label="Hours ahead" style="width:auto;padding:5px 9px">
@@ -679,6 +682,7 @@ function showPin(pin) {
   if (!pin) return;
   pinState.side = pin.side; pinState.size = pin.size; pinState.edge = pin.edge || "line";
   pressPin("pinEdge", "edge", pinState.edge);
+  if (document.activeElement !== $("pinShade") && /^#[0-9a-f]{6}$/i.test(pin.shade || "")) $("pinShade").value = pin.shade;
   pressPin("pinSide", "side", pin.side); pressPin("pinSize", "size", pin.size);
   if (document.activeElement !== $("pinPlace")) $("pinPlace").value = pin.place;
   if (document.activeElement !== $("pinSymbols")) $("pinSymbols").value = pin.symbols;
@@ -689,7 +693,7 @@ async function applyPin() {
   $("pinNote").className = "note"; $("pinNote").textContent = on ? "Pinning…" : "";
   try {
     const place = $("pinPlace").value.trim(), symbols = $("pinSymbols").value.trim();
-    await post("/api/pin", { enabled: on, side: pinState.side, size: pinState.size, edge: pinState.edge, place, unit: state.unit, symbols });
+    await post("/api/pin", { enabled: on, side: pinState.side, size: pinState.size, edge: pinState.edge, shade: $("pinShade").value, place, unit: state.unit, symbols });
     try { localStorage.setItem("pinPlace", place); localStorage.setItem("pinSymbols", symbols); } catch { /* ignore */ }
     $("pinNote").textContent = "";
   } catch (err) {
@@ -698,6 +702,7 @@ async function applyPin() {
 }
 $("pinOn").onchange = applyPin;
 $("pinApply").onclick = applyPin;
+$("pinShade").onchange = () => { pinState.edge = "shade"; pressPin("pinEdge", "edge", "shade"); applyPin(); };
 $("pinPlace").onkeydown = $("pinSymbols").onkeydown = (event) => { if (event.key === "Enter") applyPin(); };
 [["pinSide", "side"], ["pinSize", "size"], ["pinEdge", "edge"]].forEach(([id, attr]) => {
   $(id).querySelectorAll("button").forEach((b) => {
@@ -931,7 +936,7 @@ const STARTERS = {
   clock: () => post("/api/clock", {}),
   worldclock: () => post("/api/worldclock", { places: $("cities").value, columns: state.clockView === "columns", seconds: $("clockSeconds").value }),
   stocks: () => post("/api/stocks", { symbols: $("symbols").value, refresh_minutes: Number($("stockRefresh").value) }),
-  weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked, forecast: $("withForecast").checked, hourly: $("withHourly").checked, hourly_step: Number($("hourlyStep").value), hourly_hours: Number($("hourlyHours").value), alerts: $("withAlerts").checked, current: $("withCurrent").checked, wind: $("withWind").checked, outlook: $("withOutlook").checked, sun: $("withSun").checked, daylight: $("withDaylight").checked, tides: $("withTides").checked, moon: $("withMoon").checked, seconds: $("weatherSeconds").value }),
+  weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked, forecast: $("withForecast").checked, hourly: $("withHourly").checked, hourly_step: Number($("hourlyStep").value), hourly_hours: Number($("hourlyHours").value), alerts: $("withAlerts").checked, current: $("withCurrent").checked, wind: $("withWind").checked, graph: $("withGraph").checked, outlook: $("withOutlook").checked, sun: $("withSun").checked, daylight: $("withDaylight").checked, tides: $("withTides").checked, moon: $("withMoon").checked, seconds: $("weatherSeconds").value }),
   news: () => post("/api/news", { feeds: $("feeds").value, count: $("newsCount").value, only: $("newsOnly").value, skip: $("newsSkip").value, ticker: state.newsView === "ticker", two_lines: state.newsView === "twoline", screens: state.newsView === "screens", show_source: $("newsSource").checked, seconds: $("newsSeconds").value, refresh_minutes: Number($("newsRefresh").value) }),
   quote: () => post("/api/quote", { view: state.quoteView, seconds: $("quoteSeconds").value }),
   traffic: () => post("/api/traffic", { start: $("trafficStart").value, end: $("trafficEnd").value, roads: $("trafficRoads").value, routes: $("trafficRoutes").value, miles: $("trafficMiles").value, seconds: $("trafficSeconds").value }),
@@ -948,7 +953,7 @@ document.querySelectorAll("[data-start]").forEach((button) => {
     try {
       localStorage.setItem("symbols", $("symbols").value); localStorage.setItem("location", $("location").value);
       localStorage.setItem("cities", $("cities").value); localStorage.setItem("withClock", $("withClock").checked ? "1" : "");
-      ["withWind", "withForecast", "withHourly", "withOutlook", "withSun", "withDaylight", "withTides", "withMoon"].forEach((id) => localStorage.setItem(id, $(id).checked ? "1" : ""));
+      ["withWind", "withGraph", "withForecast", "withHourly", "withOutlook", "withSun", "withDaylight", "withTides", "withMoon"].forEach((id) => localStorage.setItem(id, $(id).checked ? "1" : ""));
       localStorage.setItem("hourlyStep", $("hourlyStep").value); localStorage.setItem("hourlyHours", $("hourlyHours").value);
       localStorage.setItem("withAlerts", $("withAlerts").checked ? "1" : ""); localStorage.setItem("noCurrent", $("withCurrent").checked ? "" : "1");
       localStorage.setItem("countDate", $("countDate").value); localStorage.setItem("countLabel", $("countLabel").value);
@@ -1091,7 +1096,7 @@ try {
   $("countDate").value = localStorage.getItem("countDate") || "";
   $("cities").value = localStorage.getItem("cities") || "DC\nUTC; London; Frankfurt am Main\nSan Francisco; Tokyo; Tel Aviv";
   $("withClock").checked = Boolean(localStorage.getItem("withClock"));
-  ["withWind", "withForecast", "withHourly", "withOutlook", "withSun", "withDaylight", "withTides", "withMoon"].forEach((id) => { $(id).checked = Boolean(localStorage.getItem(id)); });
+  ["withWind", "withGraph", "withForecast", "withHourly", "withOutlook", "withSun", "withDaylight", "withTides", "withMoon"].forEach((id) => { $(id).checked = Boolean(localStorage.getItem(id)); });
   $("hourlyStep").value = localStorage.getItem("hourlyStep") || "1";
   $("hourlyHours").value = localStorage.getItem("hourlyHours") || "36";
   $("withAlerts").checked = Boolean(localStorage.getItem("withAlerts"));

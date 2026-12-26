@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from typing import Awaitable, Callable
 from urllib.parse import urlsplit
@@ -58,10 +58,11 @@ MAX_DWELL = 3600.0
 MAX_LABEL_LENGTH = 60
 
 PIN_SIDES = ("left", "right")
-PIN_SIZES = {"quarter": 4, "third": 3}  # the pinned area is the sign's width over this
+PIN_SIZES = {"small": 0, "quarter": 4, "third": 3}  # the pinned area is the sign's width over this
+PIN_SMALL = 30  # columns for "small": the least that holds "12:55" over an emoji and "102°"
 PIN_GAP = 2  # columns between the pinned text and the rest
 PIN_EDGES = ("line", "shade", "none")  # how a pinned area is set apart
-PIN_LINE = "#444444"  # a dim line on the column next to the content
+PIN_LINE = "#777777"  # a dim line on the column next to the content
 PIN_SHADE = "#001133"  # a dark blue behind the pinned text
 PIN_WEATHER_REFRESH = 900.0
 ALERT_REFRESH = 120.0  # how often to look for new weather alerts
@@ -103,6 +104,9 @@ class Page:
     color: str | None = None
     layout: str | None = None
     seconds: float | None = None  # how long it stays when pages take turns
+    # Makes the picture from the area's width and height, in place of drawing
+    # the text; the text then only says when the picture has changed.
+    draw: Callable[[int, int], render.Rendered] | None = field(default=None, compare=False)
 
     def styled(self, style: Style) -> Style:
         changes = {}
@@ -127,9 +131,12 @@ class Pin:
     unit: str = "F"
     symbols: tuple[str, ...] = ()
     edge: str = "line"
+    shade: str = PIN_SHADE  # the background when the edge is "shade"
 
     def width(self, sign_width: int) -> int:
         """The width of one pinned area."""
+        if self.size == "small":
+            return min(PIN_SMALL, sign_width // 3)
         return sign_width // PIN_SIZES[self.size]
 
     def taken(self, sign_width: int) -> int:
@@ -160,13 +167,15 @@ def pin_text(now: datetime, weather: sources.Weather | None = None) -> str:
     return f"{text}\n{emoji}{{{sources.WARM}}}{round(weather.temperature)}\u00b0{{}}"
 
 
-def pin_area(texts: list[str], side: str, width: int, height: int, edge: str) -> Image.Image:
+def pin_area(
+    texts: list[str], side: str, width: int, height: int, edge: str, shade: str = PIN_SHADE
+) -> Image.Image:
     """Draw the first of ``texts`` that fits in a pinned area at ``side`` of the sign.
 
     ``edge`` sets the area apart from the content beside it: a dim line on
     the column nearest the content, a dark shade behind the text, or nothing.
     """
-    background = PIN_SHADE if edge == "shade" else "black"
+    background = shade if edge == "shade" else "black"
     area = Image.new("RGB", (width, height), background)
     if edge == "shade":
         left = PIN_GAP // 2
@@ -193,10 +202,11 @@ def pin_area(texts: list[str], side: str, width: int, height: int, edge: str) ->
 
 
 def stock_tile(
-    quote: sources.Quote, width: int, height: int, side: str = "left", edge: str = "none"
+    quote: sources.Quote, width: int, height: int, side: str = "left", edge: str = "none",
+    shade: str = PIN_SHADE,
 ) -> Image.Image:
     """One stock, standing still: its symbol in colour over the day's change in percent."""
-    return pin_area(sources.stock_tile_texts(quote), side, width, height, edge)
+    return pin_area(sources.stock_tile_texts(quote), side, width, height, edge, shade)
 
 
 def as_page(item: str | Page) -> Page:
@@ -383,12 +393,13 @@ class SignController:
         sign_width, height = self.sign_size
         width = self.pin.width(sign_width)
         edge = self.pin.edge
-        image = pin_area([self._pin_text(now)], self.pin.side, width, height, edge)
+        shade = self.pin.shade
+        image = pin_area([self._pin_text(now)], self.pin.side, width, height, edge, shade)
         areas = [Pinned(image, self.pin.side, width)]
         if self._pin_quotes:
             quote = self._pin_quotes[self._pin_turn % len(self._pin_quotes)]
             areas.append(Pinned(
-                stock_tile(quote, width, height, self.pin.other_side, edge),
+                stock_tile(quote, width, height, self.pin.other_side, edge, shade),
                 self.pin.other_side, width,
             ))
         return areas
@@ -427,6 +438,7 @@ class SignController:
                     "unit": self.pin.unit,
                     "symbols": ", ".join(self.pin.symbols),
                     "edge": self.pin.edge,
+                    "shade": self.pin.shade,
                 }
                 if self.pin
                 else None
@@ -542,6 +554,10 @@ class SignController:
                 await self._drop()
                 self.error = str(err) or type(err).__name__
                 raise
+            except asyncio.CancelledError:
+                # Stopped part-way: still let go of the sign once it has been idle.
+                self._schedule_idle_disconnect()
+                raise
             self.text, self.style = text, style
             self._last = (text, style, draw)
             self._pin_shown, self._pin_live = shown, True
@@ -611,6 +627,7 @@ class SignController:
         unit: str = "F",
         symbols: str | list[str] = "",
         edge: str = "line",
+        shade: str = PIN_SHADE,
     ) -> None:
         """Hold the time, and the temperature at ``place`` if given, at one end of the sign.
 
@@ -619,8 +636,14 @@ class SignController:
         picture sent, so at least once a minute. Everything else is then drawn in the rest of the sign.
         What is on show is sent again with the pinned areas, which are redrawn
         each minute. ``edge`` sets the pinned areas apart: "line" draws a dim
-        line beside them, "shade" gives them a dark blue background, "none" neither.
+        line beside them, "shade" gives them a background of the colour ``shade``
+        (dark blue unless given), "none" neither.
         """
+        shade = str(shade or PIN_SHADE)
+        try:
+            ImageColor.getrgb(shade)
+        except ValueError:
+            raise ValueError(f"'{shade}' is not a colour.") from None
         if edge not in PIN_EDGES:
             raise ValueError(f"The pinned edge must be one of {', '.join(PIN_EDGES)}.")
         if side not in PIN_SIDES:
@@ -638,7 +661,7 @@ class SignController:
             wanted = sources.parse_symbols(symbols)
             quotes = await self._pin_stocks(wanted)
         async with self._mode_lock:
-            self.pin = Pin(side, size, found, unit, tuple(wanted), edge)
+            self.pin = Pin(side, size, found, unit, tuple(wanted), edge, shade)
             self._pin_weather, self._pin_quotes = weather, quotes
             self.pin_pictures()  # reject what cannot be drawn
             if self._pin_task is None:
@@ -725,7 +748,7 @@ class SignController:
             if self.mode not in STILL_MODES:
                 self.mode, self.detail, self.pages = "idle", "", 1
             pages = [as_page(page) for page in await make_pages()]
-            await self._send(pages[0].text, pages[0].styled(style))
+            await self._send(pages[0].text, pages[0].styled(style), pages[0].draw)
             self.mode, self.detail, self.pages = mode, detail, len(pages)
             self._mode_task = asyncio.create_task(
                 self._keep_fresh(mode, style, pages, make_pages, wait, dwell)
@@ -759,10 +782,10 @@ class SignController:
                     index %= len(pages)
                     if pages[index] != shown and (len(pages) == 1 or clock() < turn_at):
                         # The page on show changed (the clock ticked, say).
-                        await self._send(pages[index].text, pages[index].styled(style))
+                        await self._send(pages[index].text, pages[index].styled(style), pages[index].draw)
                 if len(pages) > 1 and clock() >= turn_at:
                     index = (index + 1) % len(pages)
-                    await self._send(pages[index].text, pages[index].styled(style))
+                    await self._send(pages[index].text, pages[index].styled(style), pages[index].draw)
                     turn_at = clock() + min(MAX_DWELL, max(MIN_DWELL, pages[index].seconds or dwell))
                 self.error = ""
             except (ValueError, sources.SourceError, *SEND_ERRORS) as err:
@@ -867,6 +890,18 @@ class SignController:
             "stocks", ", ".join(wanted), replace(style, layout="scroll"), make_pages, lambda: refresh
         )
 
+    @staticmethod
+    def _graph_page(day: sources.DayTemperatures) -> Page:
+        """A page that draws the day's temperatures instead of writing them."""
+
+        def draw(width: int, height: int) -> render.Rendered:
+            image = render.temperature_graph(
+                day.hours, day.now, width, height, cool=sources.COOL, warm=sources.WARM
+            )
+            return render.Rendered(image, False, 0, ())
+
+        return Page(sources.temperature_graph_key(day), draw=draw)
+
     async def start_weather(
         self,
         locations: str | list[str],
@@ -888,8 +923,12 @@ class SignController:
         alerts: bool = False,
         current: bool = True,
         wind: bool = False,
+        graph: bool = False,
     ) -> None:
         """Show the weather for one or more places, one page each.
+
+        ``graph`` adds a page that draws today's temperature as a line from
+        midnight to midnight, with the high and low and a dot at this hour.
 
         ``hourly_hours`` (12, 24 or 36) is how far ahead the hourly pages go.
         ``alerts`` puts each weather alert in force at a place (United States
@@ -919,7 +958,7 @@ class SignController:
             hourly_hours = int(hourly_hours)
         if hourly_hours not in sources.HOURLY_SPANS:
             raise ValueError("The hourly forecast can cover 12, 24 or 36 hours.")
-        if not (current or wind or forecast or hourly or outlook or sun or daylight or tides or moon or with_clock):
+        if not (current or wind or graph or forecast or hourly or outlook or sun or daylight or tides or moon or with_clock):
             raise ValueError("Choose at least one kind of weather page.")
         refresh = max(MIN_REFRESH, float(refresh))
         wanted = sources.parse_places(locations)
@@ -964,6 +1003,9 @@ class SignController:
                             pages.append(sources.weather_text(now_there))
                         if wind:
                             pages.append(sources.wind_text(now_there))
+                    if graph:
+                        day = await sources.fetch_day_temperatures(self._http(), place, unit)
+                        pages.append(self._graph_page(day))
                     if forecast or outlook or hourly:
                         ahead = await sources.fetch_forecast(self._http(), place, unit)
                         if forecast:
@@ -1007,6 +1049,7 @@ class SignController:
                 ("next 24 hours", forecast),
                 ("alerts", alerts),
                 ("wind", wind),
+                ("temperature graph", graph),
                 ("hourly", hourly),
                 ("3-day outlook", outlook),
                 ("sun", sun),

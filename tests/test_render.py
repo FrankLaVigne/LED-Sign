@@ -242,3 +242,16 @@ def test_road_names_are_drawn_as_route_markers():
     assert not still.scroll
     red = still.image.convert("RGB").getpixel((12, 3))  # the shield's red band
     assert red[0] > 150 and red[2] < 100
+
+
+def test_temperature_graph_marks_now_and_runs_warm_to_cool():
+    hours = [30, 29, 28, 27, 27, 26, 27, 30, 34, 38, 42, 45, 47, 48, 48, 46, 43, 40, 37, 35, 33, 32, 31, 30]
+    image = render.temperature_graph(hours, 13, 108, 24)
+    assert image.size == (108, 24)
+    colours = set(image.get_flattened_data()) if hasattr(image, "get_flattened_data") else set(image.getdata())
+    assert (255, 255, 255) in colours and (0x55, 0xAA, 0xFF) in colours
+    assert any(r > 200 and b < 80 for r, g, b in colours)  # the warm end of the line
+    flat = render.temperature_graph([40.0] * 24, 0, 144, 24)
+    assert flat.size == (144, 24)
+    with pytest.raises(ValueError):
+        render.temperature_graph([40.0], 0, 144, 24)

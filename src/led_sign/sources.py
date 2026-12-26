@@ -726,6 +726,59 @@ async def _find_zip(session: aiohttp.ClientSession, code: str) -> Place | None:
         return None
 
 
+@dataclass(frozen=True)
+class DayTemperatures:
+    """Today's temperature at a place, hour by hour from midnight."""
+
+    place: str
+    unit: str
+    hours: tuple[float, ...]
+    now: int  # which of the hours is the current one
+
+    @property
+    def high(self) -> float:
+        return max(self.hours)
+
+    @property
+    def low(self) -> float:
+        return min(self.hours)
+
+
+async def fetch_day_temperatures(
+    session: aiohttp.ClientSession, place: Place, unit: str = "F"
+) -> DayTemperatures:
+    """Today's hourly temperatures: measured for the hours gone, forecast for the rest."""
+    unit = unit.upper()
+    if unit not in ("F", "C"):
+        raise ValueError("The temperature unit must be F or C.")
+    try:
+        data = await _get_json(
+            session,
+            FORECAST_URL,
+            latitude=f"{place.latitude:.4f}",
+            longitude=f"{place.longitude:.4f}",
+            current="temperature_2m",
+            hourly="temperature_2m",
+            temperature_unit="fahrenheit" if unit == "F" else "celsius",
+            timezone="auto",
+            forecast_days="1",
+        )
+        hours = tuple(
+            float(value) for value in data["hourly"]["temperature_2m"][:24] if value is not None
+        )
+        now = datetime.fromisoformat(data["current"]["time"]).hour
+    except (KeyError, IndexError, TypeError, ValueError) as err:
+        raise SourceError(f"The weather service sent an answer I could not read: {err}") from err
+    if len(hours) < 2:
+        raise SourceError(f"There are no hourly temperatures for {place.name} today.")
+    return DayTemperatures(place.label or place.name, unit, hours, min(now, len(hours) - 1))
+
+
+def temperature_graph_key(day: DayTemperatures) -> str:
+    """Text that changes when the graph would: used to tell whether to send it again."""
+    return f"graph {day.place} {day.now} " + " ".join(str(round(hour)) for hour in day.hours)
+
+
 async def fetch_weather(
     session: aiohttp.ClientSession, place: Place, unit: str = "F"
 ) -> Weather:

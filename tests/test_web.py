@@ -180,7 +180,7 @@ def test_pin_api_sets_and_clears_and_shows_in_the_preview():
     on, shown, bad, off, plain = asyncio.run(go())
     assert on["pin"] == {
         "side": "right", "size": "quarter", "place": "", "unit": "F", "symbols": "",
-        "edge": "line",
+        "edge": "line", "shade": "#001133",
     }
     assert shown["pins"][0]["width"] == 36 and shown["pins"][0]["side"] == "right" and shown["width"] == 108 and shown["sign_width"] == 144
     assert bad == 400

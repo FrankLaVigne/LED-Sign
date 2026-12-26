@@ -190,6 +190,7 @@ async def pin(request: web.Request) -> web.Response:
             str(data.get("unit") or "F"),
             data.get("symbols") or "",
             str(data.get("edge") or "line"),
+            str(data.get("shade") or ""),
         )
     else:
         await controller.clear_pin()
@@ -283,6 +284,7 @@ async def weather(request: web.Request) -> web.Response:
         alerts=bool(data.get("alerts")),
         current=bool(data.get("current", True)),
         wind=bool(data.get("wind")),
+        graph=bool(data.get("graph")),
     )
     return web.json_response(controller.status())
 
