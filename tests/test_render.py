@@ -230,3 +230,15 @@ def test_render_image_fits_fills_stretches_and_scrolls():
             render.open_image(bad)
     with pytest.raises(ValueError):
         render.render_image(source, 144, 24, "sideways")
+
+
+def test_road_names_are_drawn_as_route_markers():
+    for kind, number in (("I", "270"), ("US", "40"), ("MD", "27")):
+        shield = render.road_shield(kind, number, 22)
+        assert shield.height == 22 and 22 <= shield.width <= 26
+    blue = render.road_shield("I", "70", 22).convert("RGB").getpixel((5, 12))
+    assert blue[2] > 150 and blue[0] < 60
+    still = render.render_text("{icon:I-270}South to I-370\n23 min 65 mph", 144, 24)
+    assert not still.scroll
+    red = still.image.convert("RGB").getpixel((12, 3))  # the shield's red band
+    assert red[0] > 150 and red[2] < 100

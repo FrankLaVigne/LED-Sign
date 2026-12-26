@@ -581,3 +581,37 @@ def test_weather_alerts_lead_the_pages_and_the_current_page_can_go(monkeypatch):
     assert "Winter Storm Warning" in status["text"]
     assert status["pages"] == 3  # the alert, then six columns four to a page
     assert "alerts" in status["detail"]
+
+
+def test_traffic_shows_travel_times_then_incidents(monkeypatch):
+    async def find_place(session, query):
+        return sources.Place(query, 39.39 if query == "21771" else 39.14, -77.2)
+
+    async def fetch_travel_times(session):
+        return [sources.TravelTime("I-270 South, I-70 to I-370", 23, 65, 23.3)]
+
+    incidents = [sources.Incident("Collision", "I-270", "South at MM 22.0", "", 39.25, -77.25)]
+
+    async def fetch_incidents(session):
+        return list(incidents)
+
+    monkeypatch.setattr(sources, "find_place", find_place)
+    monkeypatch.setattr(sources, "fetch_travel_times", fetch_travel_times)
+    monkeypatch.setattr(sources, "fetch_incidents", fetch_incidents)
+
+    async def go():
+        c = make()
+        await c.start_traffic()
+        busy = c.status()
+        incidents.clear()
+        await c.start_traffic(routes="")
+        quiet = c.status()
+        with pytest.raises(ValueError):
+            await c.start_traffic(roads="Main Street")
+        await c.close()
+        return busy, quiet
+
+    busy, quiet = run(go())
+    assert busy["mode"] == "traffic" and busy["pages"] == 2
+    assert busy["text"].startswith("{icon:I-270}South to I-370")
+    assert quiet["pages"] == 1 and "No incidents" in quiet["text"]

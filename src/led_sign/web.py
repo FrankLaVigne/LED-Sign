@@ -323,6 +323,29 @@ async def quote(request: web.Request) -> web.Response:
     return web.json_response(controller.status())
 
 
+async def traffic(request: web.Request) -> web.Response:
+    controller = request.app[CONTROLLER]
+    data = await _body(request)
+    for key in ("roads", "routes"):
+        if not isinstance(data.get(key) or "", (str, list)):
+            raise ValueError(f"'{key}' must be text or a list.")
+    await controller.start_traffic(
+        str(data.get("start") or sources.DEFAULT_TRAFFIC_START),
+        str(data.get("end") or sources.DEFAULT_TRAFFIC_END),
+        data.get("roads", sources.DEFAULT_TRAFFIC_ROADS) or "",
+        data.get("routes", sources.DEFAULT_TRAFFIC_ROUTES) or "",
+        _style(data),
+        miles=_number(data, "miles", sources.DEFAULT_TRAFFIC_MILES),
+        dwell=_number(data, "seconds", DEFAULT_DWELL),
+    )
+    return web.json_response(controller.status())
+
+
+async def traffic_routes(request: web.Request) -> web.Response:
+    """The stretches of road that have a travel time, to choose from."""
+    return web.json_response({"routes": await request.app[CONTROLLER].traffic_routes()})
+
+
 async def news_feeds(_request: web.Request) -> web.Response:
     """The feeds that can be asked for by name."""
     return web.json_response({"feeds": list(sources.NEWS_FEEDS)})
@@ -398,6 +421,8 @@ def create_app(controller: SignController, *, locate_on_start: bool = True) -> w
             web.get("/api/news/feeds", news_feeds),
             web.post("/api/news", news),
             web.post("/api/quote", quote),
+            web.post("/api/traffic", traffic),
+            web.get("/api/traffic/routes", traffic_routes),
             web.post("/api/countdown", countdown),
             web.post("/api/loop", loop),
             web.post("/api/pin", pin),

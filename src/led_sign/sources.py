@@ -1255,6 +1255,232 @@ def weather_text(weather: Weather) -> str:
     return f"{top}\n{bottom}"
 
 
+# --- traffic (Maryland) -------------------------------------------------------
+
+# Maryland's CHART programme publishes these without a key. Maryland only.
+CHART_URL = "https://chartexp1.sha.maryland.gov/CHARTExportClientService"
+TRAVEL_TIMES_URL = f"{CHART_URL}/getTravelRouteDataJSON.do"
+INCIDENTS_URL = f"{CHART_URL}/getEventMapDataJSON.do"
+DEFAULT_TRAFFIC_START = "21771"
+DEFAULT_TRAFFIC_END = "Gaithersburg, MD"
+DEFAULT_TRAFFIC_ROADS = "I-270; I-70; MD 27"
+DEFAULT_TRAFFIC_ROUTES = "I-270 South, I-70 to I-370"
+DEFAULT_TRAFFIC_MILES = 15.0
+MAX_TRAFFIC_ROUTES = 4
+MAX_TRAFFIC_INCIDENTS = 5
+_ROAD = re.compile(r"\b(I|US|MD)[- ]?(\d{1,3})\b", re.IGNORECASE)
+_KEEP_UPPER = {"MM", "MD", "US", "NB", "SB", "EB", "WB"}
+
+
+def road_name(prefix: str, number: str) -> str:
+    """ "I-270", "US 40" or "MD 27"."""
+    prefix = prefix.upper()
+    return f"I-{number}" if prefix == "I" else f"{prefix} {number}"
+
+
+def parse_roads(text: str | list[str]) -> list[str]:
+    """Turn "i270, md 27; US-40" into ["I-270", "MD 27", "US 40"]."""
+    joined = text if isinstance(text, str) else "; ".join(map(str, text))
+    roads: list[str] = []
+    for part in re.split(r"[;,\n]+", joined):
+        part = part.strip()
+        if not part:
+            continue
+        match = _ROAD.fullmatch(part)
+        if not match:
+            raise ValueError(f"'{part}' is not a road like I-270, US 40 or MD 27.")
+        name = road_name(*match.groups())
+        if name not in roads:
+            roads.append(name)
+    return roads
+
+
+def parse_routes(text: str | list[str]) -> list[str]:
+    """Route names, one per line or separated by semicolons (they contain commas)."""
+    parts = re.split(r"[;\n]+", text) if isinstance(text, str) else list(text)
+    routes = [" ".join(str(part).split()) for part in parts]
+    routes = [route for route in routes if route]
+    if len(routes) > MAX_TRAFFIC_ROUTES:
+        raise ValueError(f"At most {MAX_TRAFFIC_ROUTES} travel time routes at a time.")
+    return routes
+
+
+@dataclass(frozen=True)
+class TravelTime:
+    """A stretch of road the state times, for example "I-270 South, I-70 to I-370"."""
+
+    name: str
+    minutes: int
+    speed: int  # miles an hour
+    miles: float
+
+    @property
+    def road(self) -> str:
+        match = _ROAD.search(self.name)
+        return road_name(*match.groups()) if match else ""
+
+
+@dataclass(frozen=True)
+class Incident:
+    kind: str  # "Collision", "Disabled Vehicle", ...
+    road: str  # "I-270", or "" when it is on a road without a number
+    where: str  # "South at MM 22.0"
+    lanes: str  # "1 of 4 lanes closed", or ""
+    latitude: float
+    longitude: float
+
+
+async def fetch_travel_times(session: aiohttp.ClientSession) -> list[TravelTime]:
+    """Every stretch of road Maryland currently has a travel time for."""
+    try:
+        data = await _get_json(session, TRAVEL_TIMES_URL)
+        return [
+            TravelTime(
+                name=" ".join(str(item["name"]).split()),
+                minutes=max(1, round(float(item["travelTimeSecs"]) / 60)),
+                speed=round(float(item.get("speed") or 0)),
+                miles=float(item.get("length") or 0),
+            )
+            for item in data["data"]
+            if item.get("statsState") == "DATA_OK" and float(item.get("travelTimeSecs") or 0) > 0
+        ]
+    except SourceError as err:
+        raise SourceError(f"Could not get Maryland travel times: {err}.") from err
+    except (KeyError, TypeError, ValueError) as err:
+        raise SourceError("Could not read Maryland's travel times.") from err
+
+
+def pick_travel_times(times: list[TravelTime], wanted: list[str]) -> list[TravelTime]:
+    """The routes asked for, by name or part of a name, in the order asked."""
+    picked = []
+    for name in wanted:
+        folded = name.casefold()
+        match = next(
+            (item for item in times if item.name.casefold() == folded), None
+        ) or next((item for item in times if folded in item.name.casefold()), None)
+        if match is None:
+            raise SourceError(f"Maryland has no travel time for a route called '{name}'.")
+        if match not in picked:
+            picked.append(match)
+    return picked
+
+
+def _tidy_place(text: str) -> str:
+    """ "WEST AT MM 49.0 (X)" becomes "West at MM 49.0"."""
+    text = re.sub(r"\([^)]*\)", " ", text)
+    words = []
+    for word in text.split():
+        if word in _KEEP_UPPER or any(char.isdigit() for char in word):
+            words.append(word)
+        elif word in ("AT", "TO", "OF", "AND", "FROM", "PAST", "PRIOR", "BETWEEN"):
+            words.append(word.lower())
+        else:
+            words.append(word.capitalize())
+    return _shorten(" ".join(words), 60)
+
+
+def _lanes(status: str) -> str:
+    """Boil the feed's lane list down to a few words."""
+    status = status.strip()
+    if not status or status.lower() == "all lanes open":
+        return ""
+    count = re.match(r"(\d+)/(\d+)", status)
+    if count and "Traffic Lane" in status:
+        closed, total = int(count.group(1)), int(count.group(2))
+        if closed >= total:
+            return "all lanes closed"
+        return f"{closed} of {total} lanes closed"
+    if "Traffic Lane" in status:
+        return "lane closed"
+    if "Shoulder" in status:
+        return "shoulder closed"
+    return ""
+
+
+async def fetch_incidents(session: aiohttp.ClientSession) -> list[Incident]:
+    """Crashes, breakdowns and other incidents on Maryland roads right now.
+
+    The feed also carries weather notices and safety messages; those are left
+    out unless they close a traffic lane.
+    """
+    try:
+        data = await _get_json(session, INCIDENTS_URL)
+        found = []
+        for item in data["data"]:
+            lanes_status = str(item.get("lanesStatus") or "")
+            kind = str(item.get("incidentType") or "Other")
+            blocks = "Traffic Lane" in lanes_status and "closed" in lanes_status
+            if kind == "Other" and not blocks and not item.get("closed"):
+                continue
+            _, _, spot = str(item.get("name") or "").partition("@")
+            spot = spot.strip()
+            road = _ROAD.match(spot)
+            found.append(
+                Incident(
+                    kind="Incident" if kind == "Other" else _clean(kind),
+                    road=road_name(*road.groups()) if road else "",
+                    where=_tidy_place(spot[road.end() :] if road else spot),
+                    lanes="road closed" if item.get("closed") else _lanes(lanes_status),
+                    latitude=float(item["lat"]),
+                    longitude=float(item["lon"]),
+                )
+            )
+        return found
+    except SourceError as err:
+        raise SourceError(f"Could not get Maryland traffic incidents: {err}.") from err
+    except (KeyError, TypeError, ValueError) as err:
+        raise SourceError("Could not read Maryland's traffic incidents.") from err
+
+
+def incidents_between(
+    incidents: list[Incident], start: Place, end: Place, roads: list[str], miles: float
+) -> list[Incident]:
+    """Incidents on the given roads (any road, if none given) around a trip.
+
+    "Around" is the box with the two places at its corners, widened by
+    ``miles`` on every side: roads rarely follow the straight line.
+    """
+    lat_pad = miles / 69.0
+    lon_pad = miles / (69.0 * max(0.2, math.cos(math.radians((start.latitude + end.latitude) / 2))))
+    south = min(start.latitude, end.latitude) - lat_pad
+    north = max(start.latitude, end.latitude) + lat_pad
+    west = min(start.longitude, end.longitude) - lon_pad
+    east = max(start.longitude, end.longitude) + lon_pad
+    return [
+        incident
+        for incident in incidents
+        if south <= incident.latitude <= north
+        and west <= incident.longitude <= east
+        and (not roads or incident.road in roads)
+    ][:MAX_TRAFFIC_INCIDENTS]
+
+
+def travel_time_text(item: TravelTime) -> str:
+    """The road's marker, where the stretch runs, the minutes and the speed."""
+    road = item.road
+    heading, _, span = item.name.partition(",")
+    direction = heading.replace(road, "").replace(road.replace(" ", "-"), "").strip()
+    end = span.rpartition(" to ")[2].strip()
+    top = f"{direction} to {end}".strip() if end else direction or item.name
+    colour = UP if item.speed >= 50 else UNCHANGED if item.speed >= 30 else DOWN
+    icon = f"{{icon:{road}}}" if road else ""
+    return f"{icon}{top}\n{{{colour}}}{item.minutes} min{{}} {item.speed} mph"
+
+
+def incident_text(incident: Incident) -> str:
+    icon = f"{{icon:{incident.road}}}" if incident.road else "{icon:\u26a0\ufe0f}"
+    where = incident.where
+    if incident.lanes:
+        where = f"{where}, {incident.lanes}" if where else incident.lanes
+    top = f"{icon}{{{DOWN}}}{incident.kind}{{}}"
+    return f"{top}\n{where}" if where else top
+
+
+def no_incidents_text(roads: list[str]) -> str:
+    where = " ".join(roads) if roads else "on your way"
+    return f"{{icon:\u2705}}{{{UP}}}No incidents{{}}\n{where}"
+
+
 # --- world clock --------------------------------------------------------------
 
 

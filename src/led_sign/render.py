@@ -292,8 +292,74 @@ def split_icon(text: str) -> tuple[str, str]:
     return match.group(1), text[match.end() :]
 
 
+_ROAD = re.compile(r"(I|US|MD)[- ]?(\d{1,3})", re.IGNORECASE)
+_INTERSTATE_RED = (224, 32, 40)
+_INTERSTATE_BLUE = (0, 80, 208)
+_SHIELD_SCALE = 4  # shields are drawn this much larger, then shrunk, for smooth edges
+
+
+def road_shield(kind: str, number: str, height: int, font_path: str | None = None) -> Image.Image:
+    """A small route marker: Interstate, US route or Maryland state route.
+
+    ``kind`` is "I", "US" or "MD". The Interstate one is the red and blue
+    shield; the US one is a white shield; Maryland's is a white square with
+    the state's name across the top, which at this size is only a row of
+    marks.
+    """
+    kind = kind.upper()
+    width = height + (4 if len(number) >= 3 else 0)
+    big = _SHIELD_SCALE
+    shape = Image.new("RGBA", (width * big, height * big), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(shape)
+    w, h = shape.size
+    if kind == "MD":
+        draw.rounded_rectangle((0, 0, w - 1, h - 1), radius=2 * big, fill=(255, 255, 255, 255))
+        text_colour, centre = (0, 0, 0), 0.60
+    else:
+        # A shield: flat top with rounded shoulders, sides curving in to a point.
+        outline = [(0.0, 0.10), (0.16, 0.0), (0.84, 0.0), (1.0, 0.10)]
+        for step in range(0, 11):
+            t = step / 10
+            outline.append((1.0 - 0.5 * t**2.2, 0.10 + 0.90 * t**0.75))
+        for step in range(9, -1, -1):
+            t = step / 10
+            outline.append((0.5 * t**2.2, 0.10 + 0.90 * t**0.75))
+        points = [(x * (w - 1), y * (h - 1)) for x, y in outline]
+        if kind == "I":
+            draw.polygon(points, fill=(*_INTERSTATE_BLUE, 255))
+            band = Image.new("RGBA", shape.size, (0, 0, 0, 0))
+            ImageDraw.Draw(band).rectangle((0, 0, w, int(h * 0.27)), fill=(*_INTERSTATE_RED, 255))
+            shape.paste(band, (0, 0), Image.composite(band, Image.new("RGBA", shape.size), shape))
+            text_colour, centre = (255, 255, 255), 0.58
+        else:
+            draw.polygon(points, fill=(255, 255, 255, 255))
+            text_colour, centre = (0, 0, 0), 0.45
+    image = shape.resize((width, height), Image.LANCZOS)
+    draw = ImageDraw.Draw(image)
+    if kind == "MD":
+        for x in range(3, width - 3, 2):  # stands in for the word MARYLAND
+            draw.point((x, 3), fill=(0, 0, 0, 255))
+    font_path = font_path or default_font_path()
+    for size in range(max(MIN_FONT_SIZE, height // 2 + 1), 6, -1):
+        font = _load_font(font_path, size)
+        left, top, right, bottom = draw.textbbox((0, 0), number, font=font)
+        if right - left <= width - 4:
+            break
+    x = (width - (right - left)) // 2 - left
+    y = round(height * centre - (bottom - top) / 2) - top
+    draw.text((x, y), number, font=font, fill=(*text_colour, 255))
+    return image
+
+
 def _icon_image(icon: str, height: int) -> Image.Image | None:
-    """The emoji as a picture that is at most ``height`` pixels tall."""
+    """The icon as a picture at most ``height`` pixels tall.
+
+    An emoji, or the name of a road such as "I-270", "US 40" or "MD 27",
+    which is drawn as its route marker.
+    """
+    road = _ROAD.fullmatch(icon.strip())
+    if road:
+        return road_shield(road.group(1), road.group(2), height)
     glyph = _emoji_glyph(icon)
     if glyph is None:
         return None

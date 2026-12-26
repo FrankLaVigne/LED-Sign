@@ -49,7 +49,8 @@ DEFAULT_QUOTE_DWELL = 8.0
 DEFAULT_NEWS_DWELL = 20.0  # a headline usually scrolls, so it needs longer than a still page
 
 STILL_MODES = ("message", "image")  # sent once; nothing to keep up to date
-MODES = ("idle", "message", "image", "clock", "worldclock", "stocks", "weather", "news", "quote", "countdown", "loop")
+MODES = ("idle", "message", "image", "clock", "worldclock", "stocks", "weather", "news", "quote", "traffic", "countdown", "loop")
+DEFAULT_TRAFFIC_REFRESH = 120.0
 MAX_LOOP_ITEMS = 12
 CLOCK_COLUMNS = 3  # places side by side on one world clock page
 WEATHER_VIEWS = ("now", "wind", "next24", "outlook", "sun", "daylight", "tides")
@@ -1110,6 +1111,61 @@ class SignController:
             return [*pages, author] if author else pages
 
         await self._run_mode("quote", "", style, make_pages, lambda: QUOTE_REFRESH, dwell)
+
+    async def start_traffic(
+        self,
+        start: str = sources.DEFAULT_TRAFFIC_START,
+        end: str = sources.DEFAULT_TRAFFIC_END,
+        roads: str | list[str] = sources.DEFAULT_TRAFFIC_ROADS,
+        routes: str | list[str] = sources.DEFAULT_TRAFFIC_ROUTES,
+        style: Style = Style(),
+        *,
+        miles: float = sources.DEFAULT_TRAFFIC_MILES,
+        dwell: float = DEFAULT_DWELL,
+        refresh: float = DEFAULT_TRAFFIC_REFRESH,
+    ) -> None:
+        """Show Maryland traffic for a trip: travel times, then incidents.
+
+        ``routes`` names stretches of road the state times, each a page with
+        its minutes and speed. ``roads`` are the roads to watch for incidents
+        (any road, if empty) in the area between ``start`` and ``end``,
+        widened by ``miles``. Each incident is a page; with none, one page
+        says so. Maryland only.
+        """
+        watched = sources.parse_roads(roads)
+        timed = sources.parse_routes(routes)
+        miles = min(100.0, max(1.0, float(miles)))
+        refresh = max(MIN_REFRESH, float(refresh))
+        origin = await sources.find_place(self._http(), start)
+        target = await sources.find_place(self._http(), end)
+
+        async def make_pages() -> list[str | Page]:
+            pages: list[str | Page] = []
+            if timed:
+                times = await sources.fetch_travel_times(self._http())
+                pages.extend(
+                    sources.travel_time_text(item)
+                    for item in sources.pick_travel_times(times, timed)
+                )
+            found = sources.incidents_between(
+                await sources.fetch_incidents(self._http()), origin, target, watched, miles
+            )
+            # Two lines that scroll together when the place is too long to stand still.
+            pages.extend(
+                Page(sources.incident_text(incident), layout="twoline") for incident in found
+            )
+            if not found:
+                pages.append(sources.no_incidents_text(watched))
+            return pages
+
+        detail = f"{origin.label or origin.name} to {target.label or target.name}"
+        await self._run_mode(
+            "traffic", detail, replace(style, layout="auto"), make_pages, lambda: refresh, dwell
+        )
+
+    async def traffic_routes(self) -> list[str]:
+        """The names of the stretches of road Maryland has travel times for."""
+        return sorted(item.name for item in await sources.fetch_travel_times(self._http()))
 
     async def start_countdown(
         self, target: date | str, label: str = "", style: Style = Style()

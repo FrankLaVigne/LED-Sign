@@ -260,6 +260,30 @@ async def show_quote(view: str = "screens", seconds: float = 8, color: str = "wh
 
 
 @server.tool()
+async def show_traffic(
+    start: str = "21771",
+    end: str = "Gaithersburg, MD",
+    roads: str = "I-270; I-70; MD 27",
+    routes: str = "I-270 South, I-70 to I-370",
+    miles: float = 15,
+    seconds: float = 15,
+) -> str:
+    """Show Maryland traffic for a trip, from the state's public feeds.
+
+    routes are stretches of road the state times (names as the state lists
+    them, separated by semicolons); each gets a page with minutes and speed.
+    roads are watched for incidents in the area between start and end,
+    widened by `miles`; each incident gets a page, and with none one page
+    says so. Roads are drawn with their route markers. Maryland only.
+    """
+    body = {
+        "start": start, "end": end, "roads": roads, "routes": routes,
+        "miles": miles, "seconds": seconds, **_style("white", "black"),
+    }
+    return _summary(await _call("POST", "/api/traffic", body))
+
+
+@server.tool()
 async def show_world_clock(
     places: list[str], speed: int = 225, columns: bool = False, seconds: float = 15
 ) -> str:

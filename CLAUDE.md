@@ -33,7 +33,7 @@ Everything is in `src/led_sign`. The layers, bottom up:
 - `ble.py`: the only module that imports bleak. It finds the sign, reads its size from the advertisement, and sends a `Transfer` while waiting for each acknowledgement.
 - `render.py`: text → a PIL image sized for the sign, and image → RGB444 bytes. It picks the layout (one line, two lines, or a wide picture to scroll), draws emoji from the system colour-emoji font (shaped with HarfBuzz so flags, skin tones and joined emoji come out as one picture), and understands the text markup below. No Bluetooth.
 - `emoji.py` and `emoji_data.json`: the Unicode emoji list for the web page's picker, filtered to what the system emoji font can draw. Rebuild the JSON with `tools/build_emoji_data.py` when Unicode adds emoji.
-- `sources.py`: fetches stock quotes (Yahoo), weather, sunrise and places (Open-Meteo) and tides (NOAA, United States only), reads RSS and Atom feeds for headlines, works out the moon's phase, and turns them into marked-up text.
+- `sources.py`: fetches stock quotes (Yahoo), weather, sunrise and places (Open-Meteo) and tides (NOAA, United States only), reads RSS and Atom feeds for headlines, reads Maryland's CHART traffic feeds (travel times and incidents), works out the moon's phase, and turns them into marked-up text.
 - `controller.py`: `SignController` owns the Bluetooth connection and the current mode. Every front end goes through it. A live mode is a function that returns a list of pages (`Page`, which can override colour, layout and seconds); the controller re-sends when the text changes and, with several pages, sends the next one when the current page's time is up. Mode changes hold `_mode_lock` from stopping the old mode to starting the new task, so overlapping requests cannot leave a task running that nothing can stop. It disconnects after 25 idle seconds so the phone app can get in. A `Pin` (set with `set_pin`) takes one or both ends of the sign: `size` then gives the area left for content, `_send` adds the pinned areas to every transfer, and a background task re-sends the current picture when the pinned minute changes.
 - Front ends: `cli.py` (uses a controller directly), `web.py` (aiohttp, serves `static/index.html` and a JSON API under `/api/`), and `mcp_server.py` (a thin HTTP client of the web app, because the web app holds the one connection).
 
@@ -42,7 +42,7 @@ The sign is sent pictures, never text commands: text is always rendered on the h
 Text markup, handled in `render.py` and usable from every front end:
 
 - `{red}` or `{#ff8800}` changes the colour of what follows; `{}` changes it back.
-- `{icon:☀️}` at the very start draws that emoji large at the left edge.
+- `{icon:☀️}` at the very start draws that emoji large at the left edge. `{icon:I-270}`, `{icon:US 40}` or `{icon:MD 27}` draws that road's route marker instead.
 - `\n` (or a real newline) starts a second line.
 - The `twoline` layout is like `auto`, but text that has to scroll is split over two lines that scroll together; the news headlines can use it.
 - `{col}` starts a new column when the picture is still; the 3-day outlook uses it. Columns that do not fit are run together and scrolled.

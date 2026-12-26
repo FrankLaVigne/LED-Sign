@@ -365,3 +365,55 @@ def test_wind_page_has_speed_direction_gusts_and_wind_chill():
     metric = sources.Weather("Here", 0, 2, -3, 3, True, "C", wind=12, gusts=12, wind_from=180)
     assert sources.wind_text(metric).startswith("{icon:\U0001F4A8}Wind 19 km/h S\n")
     assert round(metric.wind_chill) == -5
+
+
+def test_traffic_text_and_filters():
+    assert sources.parse_roads("i270, md 27; US-40") == ["I-270", "MD 27", "US 40"]
+    with pytest.raises(ValueError):
+        sources.parse_roads("Main Street")
+    times = [
+        sources.TravelTime("I-270 North, I-370 to I-70", 23, 65, 23.1),
+        sources.TravelTime("I-270 South, I-70 to I-370", 41, 28, 23.3),
+    ]
+    (picked,) = sources.pick_travel_times(times, ["i-270 south"])
+    assert picked.road == "I-270"
+    assert sources.travel_time_text(picked) == (
+        "{icon:I-270}South to I-370\n{#ff0000}41 min{} 28 mph"
+    )
+    with pytest.raises(sources.SourceError):
+        sources.pick_travel_times(times, ["I-95 North"])
+
+    start = sources.Place("Mount Airy", 39.39, -77.17)
+    end = sources.Place("Gaithersburg", 39.14, -77.20)
+    near = sources.Incident("Collision", "I-270", "South at MM 22.0", "1 of 3 lanes closed", 39.25, -77.28)
+    other_road = sources.Incident("Collision", "MD 355", "North at MM 12", "", 39.2, -77.25)
+    far = sources.Incident("Collision", "I-270", "South at I-495", "", 38.2, -77.1)
+    everything = [near, other_road, far]
+    assert sources.incidents_between(everything, start, end, ["I-270"], 15) == [near]
+    assert sources.incidents_between(everything, start, end, [], 15) == [near, other_road]
+    assert sources.incident_text(near) == (
+        "{icon:I-270}{#ff0000}Collision{}\nSouth at MM 22.0, 1 of 3 lanes closed"
+    )
+    assert "No incidents" in sources.no_incidents_text(["I-270"])
+
+
+def test_incident_feed_skips_notices_and_tidies_places(monkeypatch):
+    feed = {"data": [
+        {"incidentType": "Other", "name": "Weather Service Event @ MD 2 SOUTH AT JOYCE LA",
+         "lanesStatus": "", "closed": False, "lat": 39.0, "lon": -76.5},
+        {"incidentType": "Police Activity", "name": "Incident @ I-70 WEST AT MM 49.0 (X)",
+         "lanesStatus": "Westbound-right Shoulder closed", "closed": False, "lat": 39.4, "lon": -77.4},
+        {"incidentType": "Collision", "name": "Incident @ I-95 INNER LOOP PAST AUTH RD (MM 8.0)",
+         "lanesStatus": "1/4 Inner Loop-right Traffic Lane, right Shoulder closed", "closed": False,
+         "lat": 38.8, "lon": -76.9},
+    ]}
+
+    async def get_json(session, url, **params):
+        return feed
+
+    monkeypatch.setattr(sources, "_get_json", get_json)
+    found = asyncio.run(sources.fetch_incidents(None))
+    assert [(i.kind, i.road, i.where, i.lanes) for i in found] == [
+        ("Police Activity", "I-70", "West at MM 49.0", "shoulder closed"),
+        ("Collision", "I-95", "Inner Loop past Auth Rd", "1 of 4 lanes closed"),
+    ]

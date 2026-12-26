@@ -141,6 +141,7 @@
     <button role="tab" data-tab="weather" aria-selected="false">Weather<span class="live"></span></button>
     <button role="tab" data-tab="news" aria-selected="false">News<span class="live"></span></button>
     <button role="tab" data-tab="quote" aria-selected="false">Quote<span class="live"></span></button>
+    <button role="tab" data-tab="traffic" aria-selected="false">Traffic<span class="live"></span></button>
     <button role="tab" data-tab="countdown" aria-selected="false">Countdown<span class="live"></span></button>
     <button role="tab" data-tab="loop" aria-selected="false">Loop<span class="live"></span></button>
   </div>
@@ -341,6 +342,30 @@
     </div>
   </section>
 
+  <section class="card" id="tab-traffic" hidden>
+    <p class="note" style="margin-top:0">Maryland traffic for a trip, from the state's <a href="https://chart.maryland.gov/" target="_blank" rel="noopener" style="color:var(--accent)">CHART</a> feeds: how long timed stretches of road are taking, then any incidents on the roads you name. Maryland only. It is not a door-to-door drive time.</p>
+    <div class="row">
+      <div style="flex:1;min-width:140px"><label for="trafficStart">From</label><input type="text" id="trafficStart" placeholder="21771"></div>
+      <div style="flex:1;min-width:140px"><label for="trafficEnd">To</label><input type="text" id="trafficEnd" placeholder="Gaithersburg, MD"></div>
+    </div>
+    <label for="trafficRoads">Roads to watch for incidents</label>
+    <input type="text" id="trafficRoads" placeholder="I-270; I-70; MD 27">
+    <div class="hint">Interstates, US routes and Maryland routes, such as I-270, US 40 or MD 27. Leave empty to watch every road between the two places.</div>
+    <label for="trafficRoutes">Travel times to show, one per line</label>
+    <textarea id="trafficRoutes" rows="2" placeholder="I-270 South, I-70 to I-370"></textarea>
+    <div class="row" style="margin-top:8px">
+      <select id="trafficRouteList" aria-label="Timed stretches of road" style="flex:1;min-width:200px"><option value="">Add a timed stretch of road…</option></select>
+    </div>
+    <div class="row">
+      <div><label for="trafficMiles">Miles around the trip</label><input type="text" id="trafficMiles" inputmode="numeric" value="15" style="max-width:120px"></div>
+      <div><label for="trafficSeconds">Seconds per page</label><input type="text" id="trafficSeconds" inputmode="numeric" value="15" style="max-width:120px"></div>
+    </div>
+    <div class="actions">
+      <button class="primary" data-start="traffic">Show traffic</button>
+      <span class="note" data-note="traffic"></span>
+    </div>
+  </section>
+
   <section class="card" id="tab-quote" hidden>
     <p class="note" style="margin-top:0">Shows the quote of the day and who said it. It changes once a day. Quotes are provided by <a href="https://zenquotes.io/" target="_blank" rel="noopener" style="color:var(--accent)">ZenQuotes API</a>, with FavQs as a stand-in if that is down.</p>
     <div class="label">Layout</div>
@@ -518,6 +543,9 @@ function previewRequest() {
     return { label: "Preview", params: { ...plain, countdown: day, label: $("countLabel").value } };
   }
   const live = s && s.mode === state.tab && s.text;
+  if (state.tab === "traffic") {
+    return { label: live ? "On the sign now" : "Example", params: { ...plain, text: live ? s.text : "{icon:I-270}South to I-370\n{#00ff00}23 min{} 65 mph" } };
+  }
   if (state.tab === "quote") {
     const layout = { screens: "auto", twoline: "twoline", scroll: "scroll" }[state.quoteView];
     return { label: live ? "On the sign now" : "Example", params: { ...plain, layout: live ? s.style.layout : layout, text: live ? s.text : state.quoteView === "screens" ? SAMPLE_QUOTE_SCREEN : SAMPLE_QUOTE } };
@@ -615,7 +643,7 @@ async function run(button, note, work, done) {
   }
 }
 
-const MODE_NAMES = { idle: "Not updating", message: "Showing a message", image: "Showing a picture", clock: "Showing the clock", worldclock: "Showing the world clock", loop: "Running a loop", stocks: "Showing the stock ticker", weather: "Showing the weather", news: "Showing the news", quote: "Showing the quote of the day", countdown: "Showing a countdown" };
+const MODE_NAMES = { idle: "Not updating", message: "Showing a message", image: "Showing a picture", clock: "Showing the clock", worldclock: "Showing the world clock", loop: "Running a loop", stocks: "Showing the stock ticker", weather: "Showing the weather", news: "Showing the news", quote: "Showing the quote of the day", traffic: "Showing traffic", countdown: "Showing a countdown" };
 
 function applyStatus(s) {
   const changed = !state.status || state.status.text !== s.text || state.status.mode !== s.mode
@@ -628,7 +656,7 @@ function applyStatus(s) {
   $("nowMode").textContent = s.sent_at || s.mode !== "idle" ? MODE_NAMES[s.mode] || s.mode : "Nothing sent yet";
   $("nowDetail").textContent = [s.detail, s.pages > 1 && `${s.pages} pages in turn`, sent && `last sent ${sent}`].filter(Boolean).join(" · ");
   $("statusError").textContent = s.error || "";
-  $("stop").hidden = !["clock", "worldclock", "stocks", "weather", "news", "quote", "countdown", "loop"].includes(s.mode);
+  $("stop").hidden = !["clock", "worldclock", "stocks", "weather", "news", "quote", "traffic", "countdown", "loop"].includes(s.mode);
   document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("running", b.dataset.tab === (s.mode === "worldclock" ? "clock" : s.mode) && s.mode !== "message" && s.mode !== "image"));
   if (pinChanged) { showPin(s.pin); schedulePreview(); }
   else if (changed && state.tab !== "message") schedulePreview();
@@ -900,6 +928,7 @@ const STARTERS = {
   weather: () => post("/api/weather", { locations: $("location").value, unit: state.unit, with_clock: $("withClock").checked, forecast: $("withForecast").checked, hourly: $("withHourly").checked, hourly_step: Number($("hourlyStep").value), hourly_hours: Number($("hourlyHours").value), alerts: $("withAlerts").checked, current: $("withCurrent").checked, wind: $("withWind").checked, outlook: $("withOutlook").checked, sun: $("withSun").checked, daylight: $("withDaylight").checked, tides: $("withTides").checked, moon: $("withMoon").checked, seconds: $("weatherSeconds").value }),
   news: () => post("/api/news", { feeds: $("feeds").value, count: $("newsCount").value, only: $("newsOnly").value, skip: $("newsSkip").value, ticker: state.newsView === "ticker", two_lines: state.newsView === "twoline", screens: state.newsView === "screens", show_source: $("newsSource").checked, seconds: $("newsSeconds").value, refresh_minutes: Number($("newsRefresh").value) }),
   quote: () => post("/api/quote", { view: state.quoteView, seconds: $("quoteSeconds").value }),
+  traffic: () => post("/api/traffic", { start: $("trafficStart").value, end: $("trafficEnd").value, roads: $("trafficRoads").value, routes: $("trafficRoutes").value, miles: $("trafficMiles").value, seconds: $("trafficSeconds").value }),
   loop: () => post("/api/loop", { items: loopItems, seconds: $("loopSeconds").value }),
   countdown: () => post("/api/countdown", { date: $("countDate").value, label: $("countLabel").value }),
 };
@@ -1006,12 +1035,46 @@ $("loopAddBtn").onclick = () => {
 };
 drawLoop();
 
+// ---- traffic ---------------------------------------------------------------
+const TRAFFIC_FIELDS = { trafficStart: "21771", trafficEnd: "Gaithersburg, MD", trafficRoads: "I-270; I-70; MD 27", trafficRoutes: "I-270 South, I-70 to I-370", trafficMiles: "15", trafficSeconds: "15" };
+Object.entries(TRAFFIC_FIELDS).forEach(([id, fallback]) => {
+  let saved = null;
+  try { saved = localStorage.getItem(id); } catch { /* ignore */ }
+  $(id).value = saved === null ? fallback : saved;
+  $(id).addEventListener("change", () => { try { localStorage.setItem(id, $(id).value); } catch { /* ignore */ } });
+});
+let trafficRoutesLoaded = false;
+async function loadTrafficRoutes() {
+  if (trafficRoutesLoaded) return;
+  trafficRoutesLoaded = true;
+  try {
+    const res = await fetch("/api/traffic/routes");
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    for (const name of data.routes) {
+      const option = document.createElement("option");
+      option.value = option.textContent = name;
+      $("trafficRouteList").appendChild(option);
+    }
+  } catch { trafficRoutesLoaded = false; }
+}
+$("trafficRouteList").onchange = () => {
+  const name = $("trafficRouteList").value;
+  $("trafficRouteList").value = "";
+  if (!name) return;
+  const lines = $("trafficRoutes").value.split("\n").map((line) => line.trim()).filter(Boolean);
+  if (!lines.includes(name)) lines.push(name);
+  $("trafficRoutes").value = lines.join("\n");
+  $("trafficRoutes").dispatchEvent(new Event("change"));
+};
+
 // ---- tabs ----------------------------------------------------------------
 document.querySelectorAll(".tabs button").forEach((button) => {
   button.onclick = () => {
     state.tab = button.dataset.tab;
     document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b === button)));
-    ["message", "image", "clock", "stocks", "weather", "news", "quote", "countdown", "loop"].forEach((name) => { $("tab-" + name).hidden = name !== state.tab; });
+    ["message", "image", "clock", "stocks", "weather", "news", "quote", "traffic", "countdown", "loop"].forEach((name) => { $("tab-" + name).hidden = name !== state.tab; });
+    if (state.tab === "traffic") loadTrafficRoutes();
     schedulePreview();
   };
 });
