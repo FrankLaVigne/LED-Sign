@@ -123,13 +123,18 @@
           <button data-size="quarter" aria-pressed="true">A quarter</button>
           <button data-size="third" aria-pressed="false">A third</button>
         </div>
+        <div class="seg" id="pinEdge" title="How the pinned part is set apart">
+          <button data-edge="line" aria-pressed="true">Line</button>
+          <button data-edge="shade" aria-pressed="false">Shade</button>
+          <button data-edge="none" aria-pressed="false">Plain</button>
+        </div>
         <input id="pinPlace" placeholder="Town or ZIP for the temperature" aria-label="Place for the pinned temperature" style="flex:1;min-width:160px">
       </div>
       <div class="row" style="margin-top:8px">
         <input id="pinSymbols" placeholder="Stocks at the other end (optional): AAPL, MSFT" aria-label="Stocks for the other end" style="flex:1;min-width:160px">
         <button id="pinApply">Apply</button>
       </div>
-      <div class="hint">Everything else is shown in the rest of the sign, and scrolls past the pinned part. Leave the place empty to pin only the time. Stocks get an area of the same size at the other end and stand still there, one at a time: the symbol in green when up, red when down or yellow when unchanged, over the day's change. The next stock is shown each time the sign is sent a picture, which is at least once a minute. The time is redrawn each minute, which starts a scrolling message again from its beginning.</div>
+      <div class="hint">Everything else is shown in the rest of the sign, and scrolls past the pinned part. A dim line or a dark blue shade sets the pinned part apart. Leave the place empty to pin only the time. Stocks get an area of the same size at the other end and stand still there, one at a time: the symbol in green when up, red when down or yellow when unchanged, over the day's change. The next stock is shown each time the sign is sent a picture, which is at least once a minute. The time is redrawn each minute, which starts a scrolling message again from its beginning.</div>
     </div>
     <div class="note" id="pinNote"></div>
   </section>
@@ -663,7 +668,7 @@ function applyStatus(s) {
 }
 
 // ---- pinned time and temperature ---------------------------------------
-const pinState = { side: "right", size: "quarter" };
+const pinState = { side: "right", size: "quarter", edge: "line" };
 function pressPin(id, attr, value) {
   $(id).querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset[attr] === value)));
 }
@@ -672,7 +677,8 @@ function showPin(pin) {
   $("pinOn").checked = Boolean(pin);
   $("pinOptions").hidden = !pin;
   if (!pin) return;
-  pinState.side = pin.side; pinState.size = pin.size;
+  pinState.side = pin.side; pinState.size = pin.size; pinState.edge = pin.edge || "line";
+  pressPin("pinEdge", "edge", pinState.edge);
   pressPin("pinSide", "side", pin.side); pressPin("pinSize", "size", pin.size);
   if (document.activeElement !== $("pinPlace")) $("pinPlace").value = pin.place;
   if (document.activeElement !== $("pinSymbols")) $("pinSymbols").value = pin.symbols;
@@ -683,7 +689,7 @@ async function applyPin() {
   $("pinNote").className = "note"; $("pinNote").textContent = on ? "Pinning…" : "";
   try {
     const place = $("pinPlace").value.trim(), symbols = $("pinSymbols").value.trim();
-    await post("/api/pin", { enabled: on, side: pinState.side, size: pinState.size, place, unit: state.unit, symbols });
+    await post("/api/pin", { enabled: on, side: pinState.side, size: pinState.size, edge: pinState.edge, place, unit: state.unit, symbols });
     try { localStorage.setItem("pinPlace", place); localStorage.setItem("pinSymbols", symbols); } catch { /* ignore */ }
     $("pinNote").textContent = "";
   } catch (err) {
@@ -693,7 +699,7 @@ async function applyPin() {
 $("pinOn").onchange = applyPin;
 $("pinApply").onclick = applyPin;
 $("pinPlace").onkeydown = $("pinSymbols").onkeydown = (event) => { if (event.key === "Enter") applyPin(); };
-[["pinSide", "side"], ["pinSize", "size"]].forEach(([id, attr]) => {
+[["pinSide", "side"], ["pinSize", "size"], ["pinEdge", "edge"]].forEach(([id, attr]) => {
   $(id).querySelectorAll("button").forEach((b) => {
     b.onclick = () => { pinState[attr] = b.dataset[attr]; pressPin(id, attr, pinState[attr]); applyPin(); };
   });

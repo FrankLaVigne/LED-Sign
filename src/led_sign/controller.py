@@ -59,7 +59,10 @@ MAX_LABEL_LENGTH = 60
 
 PIN_SIDES = ("left", "right")
 PIN_SIZES = {"quarter": 4, "third": 3}  # the pinned area is the sign's width over this
-PIN_GAP = 2  # dark columns between the pinned area and the rest
+PIN_GAP = 2  # columns between the pinned text and the rest
+PIN_EDGES = ("line", "shade", "none")  # how a pinned area is set apart
+PIN_LINE = "#444444"  # a dim line on the column next to the content
+PIN_SHADE = "#001133"  # a dark blue behind the pinned text
 PIN_WEATHER_REFRESH = 900.0
 ALERT_REFRESH = 120.0  # how often to look for new weather alerts
 
@@ -123,6 +126,7 @@ class Pin:
     place: sources.Place | None = None
     unit: str = "F"
     symbols: tuple[str, ...] = ()
+    edge: str = "line"
 
     def width(self, sign_width: int) -> int:
         """The width of one pinned area."""
@@ -156,17 +160,43 @@ def pin_text(now: datetime, weather: sources.Weather | None = None) -> str:
     return f"{text}\n{emoji}{{{sources.WARM}}}{round(weather.temperature)}\u00b0{{}}"
 
 
-def stock_tile(quote: sources.Quote, width: int, height: int) -> Image.Image:
-    """One stock, standing still: its symbol in colour over the day's change in percent."""
-    tile = Image.new("RGB", (width, height), "black")
-    for text in sources.stock_tile_texts(quote):
+def pin_area(texts: list[str], side: str, width: int, height: int, edge: str) -> Image.Image:
+    """Draw the first of ``texts`` that fits in a pinned area at ``side`` of the sign.
+
+    ``edge`` sets the area apart from the content beside it: a dim line on
+    the column nearest the content, a dark shade behind the text, or nothing.
+    """
+    background = PIN_SHADE if edge == "shade" else "black"
+    area = Image.new("RGB", (width, height), background)
+    if edge == "shade":
+        left = PIN_GAP // 2
+    else:
+        left = PIN_GAP if side == "right" else 0
+    failure: ValueError | None = None
+    for text in texts:
         try:
-            drawn = render.render_text(text, width - PIN_GAP, height, layout="static").image
-        except ValueError:
+            drawn = render.render_text(
+                text, width - PIN_GAP, height, background=background, layout="static"
+            ).image
+        except ValueError as error:
+            failure = error
             continue
-        tile.paste(drawn, (PIN_GAP // 2, 0))
+        area.paste(drawn, (left, 0))
+        failure = None
         break
-    return tile
+    if failure and len(texts) == 1:
+        raise failure
+    if edge == "line":
+        column = 0 if side == "right" else width - 1
+        area.paste(PIN_LINE, (column, 0, column + 1, height))
+    return area
+
+
+def stock_tile(
+    quote: sources.Quote, width: int, height: int, side: str = "left", edge: str = "none"
+) -> Image.Image:
+    """One stock, standing still: its symbol in colour over the day's change in percent."""
+    return pin_area(sources.stock_tile_texts(quote), side, width, height, edge)
 
 
 def as_page(item: str | Page) -> Page:
@@ -352,15 +382,15 @@ class SignController:
             return []
         sign_width, height = self.sign_size
         width = self.pin.width(sign_width)
-        drawn = render.render_text(
-            self._pin_text(now), width - PIN_GAP, height, layout="static"
-        ).image
-        image = Image.new("RGB", (width, height), "black")
-        image.paste(drawn, (PIN_GAP if self.pin.side == "right" else 0, 0))
+        edge = self.pin.edge
+        image = pin_area([self._pin_text(now)], self.pin.side, width, height, edge)
         areas = [Pinned(image, self.pin.side, width)]
         if self._pin_quotes:
             quote = self._pin_quotes[self._pin_turn % len(self._pin_quotes)]
-            areas.append(Pinned(stock_tile(quote, width, height), self.pin.other_side, width))
+            areas.append(Pinned(
+                stock_tile(quote, width, height, self.pin.other_side, edge),
+                self.pin.other_side, width,
+            ))
         return areas
 
     def status(self) -> dict:
@@ -396,6 +426,7 @@ class SignController:
                     "place": (self.pin.place.label or self.pin.place.name) if self.pin.place else "",
                     "unit": self.pin.unit,
                     "symbols": ", ".join(self.pin.symbols),
+                    "edge": self.pin.edge,
                 }
                 if self.pin
                 else None
@@ -579,6 +610,7 @@ class SignController:
         place: str = "",
         unit: str = "F",
         symbols: str | list[str] = "",
+        edge: str = "line",
     ) -> None:
         """Hold the time, and the temperature at ``place`` if given, at one end of the sign.
 
@@ -586,8 +618,11 @@ class SignController:
         at the other end, one at a time: the next stock goes out with each
         picture sent, so at least once a minute. Everything else is then drawn in the rest of the sign.
         What is on show is sent again with the pinned areas, which are redrawn
-        each minute.
+        each minute. ``edge`` sets the pinned areas apart: "line" draws a dim
+        line beside them, "shade" gives them a dark blue background, "none" neither.
         """
+        if edge not in PIN_EDGES:
+            raise ValueError(f"The pinned edge must be one of {', '.join(PIN_EDGES)}.")
         if side not in PIN_SIDES:
             raise ValueError("Pin to the left or the right.")
         if size not in PIN_SIZES:
@@ -603,7 +638,7 @@ class SignController:
             wanted = sources.parse_symbols(symbols)
             quotes = await self._pin_stocks(wanted)
         async with self._mode_lock:
-            self.pin = Pin(side, size, found, unit, tuple(wanted))
+            self.pin = Pin(side, size, found, unit, tuple(wanted), edge)
             self._pin_weather, self._pin_quotes = weather, quotes
             self.pin_pictures()  # reject what cannot be drawn
             if self._pin_task is None:

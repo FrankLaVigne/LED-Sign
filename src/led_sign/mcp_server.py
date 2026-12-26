@@ -350,6 +350,7 @@ async def pin_time(
     place: str = "",
     unit: str = "F",
     symbols: str = "",
+    edge: str = "line",
 ) -> str:
     """Hold the time, and the temperature at a place, at one end of the sign.
 
@@ -358,12 +359,14 @@ async def pin_time(
     "third" of the sign's width. ``place`` is a town or postal code for the
     temperature; leave it empty to pin only the time. ``symbols`` (for
     example "AAPL, MSFT") adds an area of the same size at the other end
-    showing those stocks one at a time, standing still. Use ``unpin_time`` to give the whole sign
+    showing those stocks one at a time, standing still. ``edge`` sets the
+    pinned part apart: "line" (a dim line beside it), "shade" (a dark blue
+    background) or "none". Use ``unpin_time`` to give the whole sign
     back.
     """
     body = {
         "enabled": True, "side": side, "size": size, "place": place, "unit": unit,
-        "symbols": symbols,
+        "symbols": symbols, "edge": edge,
     }
     return _summary(await _call("POST", "/api/pin", body))
 

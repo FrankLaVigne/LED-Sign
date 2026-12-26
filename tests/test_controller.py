@@ -491,7 +491,8 @@ def test_pin_holds_the_time_and_temperature_beside_everything_else(monkeypatch):
     assert pinned.image.size == (48, 24) and pinned.side == "left" and not pinned.scroll
     assert text.startswith("7:05\n") and "40\u00b0" in text
     assert status["pin"] == {
-        "side": "left", "size": "third", "place": "Baltimore", "unit": "F", "symbols": ""
+        "side": "left", "size": "third", "place": "Baltimore", "unit": "F", "symbols": "",
+        "edge": "line",
     }
     area, (clock, tiles), symbols = stocks
     assert area == (72, 24) and symbols == "AAPL, MSFT"
@@ -615,3 +616,18 @@ def test_traffic_shows_travel_times_then_incidents(monkeypatch):
     assert busy["mode"] == "traffic" and busy["pages"] == 2
     assert busy["text"].startswith("{icon:I-270}South to I-370")
     assert quiet["pages"] == 1 and "No incidents" in quiet["text"]
+
+
+def test_pinned_area_edges():
+    line = (0x44, 0x44, 0x44)
+    right = ctl.pin_area(["7:05"], "right", 36, 24, "line")
+    left = ctl.pin_area(["7:05"], "left", 36, 24, "line")
+    assert all(right.getpixel((0, y)) == line for y in range(24))
+    assert all(left.getpixel((35, y)) == line for y in range(24))
+    assert right.getpixel((1, 0)) == (0, 0, 0) and left.getpixel((34, 0)) == (0, 0, 0)
+    shade = ctl.pin_area(["7:05"], "right", 36, 24, "shade")
+    assert shade.getpixel((0, 0)) == shade.getpixel((35, 23)) == (0x00, 0x11, 0x33)
+    plain = ctl.pin_area(["7:05"], "right", 36, 24, "none")
+    assert plain.getpixel((0, 0)) == (0, 0, 0) and all(plain.getpixel((0, y)) == (0, 0, 0) for y in range(24))
+    with pytest.raises(ValueError):
+        run(make().set_pin(edge="dots"))

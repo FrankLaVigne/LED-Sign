@@ -189,6 +189,7 @@ async def pin(request: web.Request) -> web.Response:
             str(data.get("place") or ""),
             str(data.get("unit") or "F"),
             data.get("symbols") or "",
+            str(data.get("edge") or "line"),
         )
     else:
         await controller.clear_pin()
